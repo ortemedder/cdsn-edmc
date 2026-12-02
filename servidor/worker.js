@@ -62,15 +62,17 @@ async function resumen(env, o, ctx, req) {
   const cache = caches.default, clave = new Request(new URL("/resumen", req.url).toString());
   const c = await cache.match(clave);
   if (c) { const r = new Response(c.body, c); for (const [k, v] of Object.entries(cors(o))) r.headers.set(k, v); return r; }
-  const ahora = Math.floor(Date.now() / 1000), d7 = ahora - 7 * 86400, d30 = ahora - 30 * 86400;
+  const ahora = Math.floor(Date.now() / 1000), d7 = ahora - 7 * 86400, d14 = ahora - 14 * 86400, d30 = ahora - 30 * 86400;
   const q = (sql, ...b) => env.DB.prepare(sql).bind(...b).all().then(r => r.results);
-  const [cm7, cm30, sis7, ult] = await Promise.all([
+  const [cm7, cm30, sis7, ult, dias] = await Promise.all([
     q("SELECT cmdr, tipo, COUNT(*) n, SUM(valor) v, SUM(inf) inf FROM acciones WHERE t>=? GROUP BY cmdr, tipo", d7),
     q("SELECT cmdr, COUNT(*) n, SUM(valor) v, SUM(inf) inf FROM acciones WHERE t>=? GROUP BY cmdr", d30),
     q("SELECT sistema, COUNT(*) n, SUM(inf) inf, SUM(valor) v, COUNT(DISTINCT cmdr) c FROM acciones WHERE t>=? AND sistema<>'' GROUP BY sistema ORDER BY n DESC LIMIT 30", d7),
     q("SELECT t, cmdr, tipo, sistema, valor, inf FROM acciones ORDER BY t DESC LIMIT 20"),
+    // por sistema y día (UTC), 14 días: para comparar lo que hacemos con lo que se mueve la influencia
+    q("SELECT sistema, date(t, 'unixepoch') dia, COUNT(*) n, SUM(inf) inf, COUNT(DISTINCT cmdr) c FROM acciones WHERE t>=? AND sistema<>'' GROUP BY sistema, dia ORDER BY dia", d14),
   ]);
-  const d = {t: ahora, semana: cm7, mes: cm30, sistemas: sis7, ultimas: ult};
+  const d = {t: ahora, semana: cm7, mes: cm30, sistemas: sis7, ultimas: ult, dias};
   const r = json(d, 200, o, {"Cache-Control": "public, max-age=300"});
   ctx.waitUntil(cache.put(clave, r.clone()));
   return r;
