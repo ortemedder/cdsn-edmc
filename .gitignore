@@ -3,3 +3,4 @@ __pycache__/
 clave.txt
 *.anterior
 *.nuevo
+*.zip
