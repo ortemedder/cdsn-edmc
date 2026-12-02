@@ -6,6 +6,7 @@ parte de la IA, hotspots), si la estación es nuestra (vender aquí sube la infl
 minas y el titular del último parte. Lee los datos públicos de GitHub (ortemedder/cdsn-datos); NO envía nada.
 """
 import json
+import re
 import logging
 import threading
 import time
@@ -30,7 +31,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # para importar cdsn_logica.py de esta misma carpeta
 import cdsn_logica as L
 
-VERSION = "0.2.4"
+VERSION = "0.2.5"
 NOMBRE = "CDSN"
 plugin_name = __name__.split(".")[0] if "." in __name__ else "CDSN"
 logger = logging.getLogger(f"{appname}.{plugin_name}")
@@ -57,8 +58,60 @@ HILO = None
 PARAR = threading.Event()
 
 
+# ---------- v0.2.5: se actualiza solo desde GitHub (ortemedder/cdsn-edmc, rama main) ----------
+REPO = "https://raw.githubusercontent.com/ortemedder/cdsn-edmc/main/CDSN/"
+ACT_FICHEROS = ("load.py", "cdsn_logica.py", "LEEME.txt")
+ACT_CADA = 6 * 3600
+AUTO = {"on": True, "ult": 0}
+
+
+def num_version(v):
+    try:
+        return tuple(int(x) for x in v.strip().split("."))
+    except Exception:
+        return (0,)
+
+
+def actualizar(s):
+    """Si en GitHub hay una versión más nueva, la descarga, la comprueba y la deja lista para el próximo arranque."""
+    AUTO["ult"] = time.time()
+    if not AUTO["on"] or E.get("act_lista"):
+        return
+    try:
+        r = s.get(REPO + "load.py", params={"v": int(time.time() // 300)}, timeout=20)
+        r.raise_for_status()
+        m = re.search(r'^VERSION = "([\d.]+)"', r.text, re.M)
+        if not m or num_version(m.group(1)) <= num_version(VERSION):
+            return
+        nueva, txt = m.group(1), {"load.py": r.text}
+        for f in ACT_FICHEROS[1:]:
+            q = s.get(REPO + f, params={"v": int(time.time() // 300)}, timeout=20)
+            q.raise_for_status()
+            txt[f] = q.text
+        for f, t in txt.items():            # si algo no compila, no se toca nada
+            if f.endswith(".py"):
+                compile(t, f, "exec")
+        for f, t in txt.items():
+            dst = os.path.join(DIR, f)
+            tmp = dst + ".nuevo"
+            with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(t)
+            if os.path.exists(dst):
+                try:
+                    os.replace(dst, dst + ".anterior")
+                except OSError:
+                    pass
+            os.replace(tmp, dst)
+        E["act_lista"] = nueva
+        logger.info(f"CDSN: v{nueva} descargada; se usará al reiniciar EDMC")
+        avisa()
+    except Exception as e:
+        logger.warning(f"CDSN: no se pudo comprobar si hay versión nueva: {e}")
+
+
 def plugin_start3(plugin_dir: str) -> str:
     global HILO
+    AUTO["on"] = bool(config.get_bool("cdsn_auto", default=True))
     HILO = threading.Thread(target=trabajador, name="CDSN-datos", daemon=True)
     HILO.start()
     Q.put("descargar")
@@ -93,6 +146,8 @@ def trabajador():
             orden = "descargar" if time.time() - ult > CADA else None
         if orden is None and PARAR.is_set():
             return
+        if time.time() - AUTO["ult"] > ACT_CADA:
+            actualizar(s)
         if orden == "enviar" or (orden is None and PEND):
             enviar(s)
             continue
@@ -226,6 +281,8 @@ def pinta():
         tit, lineas = "CDSN", [(f"Error: {e}", "bad")]
     if compartiendo() and E.get("envio"):
         lineas = list(lineas)[:5] + [(f"↑ Compartir: {E['envio']}", "mu")]   # v0.2
+    if E.get("act_lista"):
+        lineas = list(lineas)[:5] + [(f"⟳ CDSN v{E['act_lista']} lista: reinicia EDMC para usarla", "am")]   # v0.2.5
     UI["tit"]["text"] = seguro(tit)
     for i, lb in enumerate(UI["lin"]):
         if i < len(lineas):
@@ -325,9 +382,11 @@ def _prefs(parent):
     VAR["activo"] = tk.BooleanVar(value=bool(config.get_bool("cdsn_activo", default=True)))
     VAR["comp"] = tk.BooleanVar(value=bool(config.get_bool("cdsn_compartir", default=False)))
     VAR["clave"] = tk.StringVar(value=(config.get_str("cdsn_clave", default="") or ""))
+    VAR["auto"] = tk.BooleanVar(value=bool(config.get_bool("cdsn_auto", default=True)))
     r = 0
     for w in (nb.Label(f, text=f"CDSN · Caballeros de Sion · v{VERSION}"),
               nb.Checkbutton(f, text="Mostrar el panel de CDSN", variable=VAR["activo"]),
+              nb.Checkbutton(f, text="Actualizar el plugin solo (se descarga de GitHub y se usa al reiniciar EDMC)", variable=VAR["auto"]),
               nb.Label(f, text="Para que tus saltos actualicen los datos de CDSN, en la pestaña EDDN deja marcadas «Send station data»\n"
                                "y «Send system and scan data», y DESMARCADA «Delay sending until docked»."),
               nb.Checkbutton(f, text="Compartir con CDSN lo que hago por la facción (misiones, comercio, minería, recompensas, exploración, combate)",
@@ -343,6 +402,9 @@ def _prefs(parent):
 def prefs_changed(cmdr, is_beta):
     if "activo" in VAR:
         config.set("cdsn_activo", bool(VAR["activo"].get()))
+    if "auto" in VAR:
+        AUTO["on"] = bool(VAR["auto"].get())
+        config.set("cdsn_auto", AUTO["on"])
     if "comp" in VAR:
         config.set("cdsn_compartir", bool(VAR["comp"].get()))
         config.set("cdsn_clave", VAR["clave"].get().strip())
