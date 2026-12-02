@@ -116,7 +116,7 @@ DIR = os.path.dirname(os.path.abspath(__file__))
 def clave_fichero():
     """v0.2.1: la clave también puede ir en un fichero clave.txt dentro de la carpeta CDSN (si la pestaña no sale)."""
     try:
-        with open(os.path.join(DIR, "clave.txt"), encoding="utf-8") as f:
+        with open(os.path.join(DIR, "clave.txt"), encoding="utf-8-sig") as f:
             return f.read().strip()
     except OSError:
         return ""
@@ -144,8 +144,14 @@ def enviar(s):
     try:
         r = s.post(SERVIDOR + "/accion", json=lote, headers={"X-CDSN-Clave": k}, timeout=20)
         if r.status_code == 401:
-            logger.warning("CDSN: la clave de escuadrón no es correcta")
-            E["envio"] = "clave incorrecta"
+            try:
+                motivo = r.json().get("error", "clave incorrecta")
+            except Exception:
+                motivo = "clave incorrecta"
+            logger.warning(f"CDSN: el servidor rechaza el envío: {motivo}")
+            with PL:
+                PEND[:0] = lote[-500:]      # no se pierden: se reenvían cuando la clave esté bien
+            E["envio"] = f"{motivo} ({len(lote)} guardadas)"
         else:
             r.raise_for_status()
             E["envio"] = f"{len(lote)} acciones enviadas {time.strftime('%H:%M')}"

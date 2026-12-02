@@ -28,7 +28,9 @@ const txt = (s, n) => (typeof s === "string" ? s.slice(0, n).trim() : "");
 const ent = (v, max) => { v = Math.round(Number(v) || 0); return Math.max(0, Math.min(v, max)); };
 
 async function recibir(req, env, o) {
-  if (!env.CLAVE || req.headers.get("X-CDSN-Clave") !== env.CLAVE) return json({error: "clave incorrecta"}, 401, o);
+  const k = String(env.CLAVE || "").trim(), d = String(req.headers.get("X-CDSN-Clave") || "").trim();
+  if (!k) return json({error: "falta CLAVE en el servidor"}, 401, o);
+  if (d !== k) return json({error: "clave incorrecta"}, 401, o);
   let L;
   try { L = await req.json(); } catch { return json({error: "json"}, 400, o); }
   if (!Array.isArray(L)) L = [L];
