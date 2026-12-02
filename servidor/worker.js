@@ -78,6 +78,27 @@ async function resumen(env, o, ctx, req) {
   return r;
 }
 
+// Visitas de la web (GoatCounter): el navegador no puede leerlas directamente (CORS), así que las pide el servidor.
+const GC = "https://cdsngoatcountercom.goatcounter.com/counter/TOTAL.json";
+async function visitas(o, ctx, req) {
+  const cache = caches.default, clave = new Request(new URL("/visitas", req.url).toString());
+  const c = await cache.match(clave);
+  if (c) { const r = new Response(c.body, c); for (const [k, v] of Object.entries(cors(o))) r.headers.set(k, v); return r; }
+  const hoy = new Date().toISOString().slice(0, 10);
+  const pide = async p => {
+    try {
+      const r = await fetch(GC + p, {headers: {"User-Agent": "cdsn-worker"}});
+      if (!r.ok) return null;
+      const n = parseInt(String((await r.json()).count || "").replace(/\D/g, ""), 10);
+      return Number.isFinite(n) ? n : null;
+    } catch (e) { return null; }
+  };
+  const [d, s, m, t] = await Promise.all([pide(`?start=${hoy}`), pide("?start=week"), pide("?start=month"), pide("")]);
+  const r = json({t: Math.floor(Date.now() / 1000), d, s, m, total: t}, 200, o, {"Cache-Control": "public, max-age=1800"});
+  ctx.waitUntil(cache.put(clave, r.clone()));
+  return r;
+}
+
 export default {
   async fetch(req, env, ctx) {
     const u = new URL(req.url), o = req.headers.get("Origin") || "";
@@ -86,6 +107,7 @@ export default {
       if (u.pathname === "/accion" || u.pathname === "/resumen") await prepara(env);
       if (u.pathname === "/accion" && req.method === "POST") return await recibir(req, env, o);
       if (u.pathname === "/resumen" && req.method === "GET") return await resumen(env, o, ctx, req);
+      if (u.pathname === "/visitas" && req.method === "GET") return await visitas(o, ctx, req);
       return new Response("CDSN · Caballeros de Sion · servidor de contribuciones", {headers: {"Content-Type": "text/plain; charset=utf-8"}});
     } catch (e) {
       return json({error: String(e && e.message || e)}, 500, o);
