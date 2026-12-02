@@ -1,0 +1,3 @@
+CDSN para EDMC · v0.1 · Caballeros de Sion
+Copia esta carpeta "CDSN" en la carpeta de plugins de EDMC (File > Settings > Plugins > Open) y reinicia EDMC.
+Solo lee los datos públicos de CDSN; no envía nada.

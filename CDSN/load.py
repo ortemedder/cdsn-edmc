@@ -1,0 +1,212 @@
+"""
+CDSN · plugin de EDMC para los comandantes de Caballeros de Sion.
+
+Muestra en la ventana de EDMC el estado de CDSN según dónde estás: el sistema (influencia, alertas, la tarea del
+parte de la IA, hotspots), si la estación es nuestra (vender aquí sube la influencia), dónde llevar lo que compras o
+minas y el titular del último parte. Lee los datos públicos de GitHub (ortemedder/cdsn-datos); NO envía nada.
+"""
+import json
+import logging
+import threading
+import time
+import tkinter as tk
+import webbrowser
+from queue import Queue, Empty
+
+import myNotebook as nb
+from config import appname, config
+from theme import theme
+
+try:
+    import timeout_session
+except ImportError:          # EDMC antiguo
+    timeout_session = None
+import requests
+
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # para importar cdsn_logica.py de esta misma carpeta
+import cdsn_logica as L
+
+VERSION = "0.1"
+NOMBRE = "CDSN"
+plugin_name = __name__.split(".")[0] if "." in __name__ else "CDSN"
+logger = logging.getLogger(f"{appname}.{plugin_name}")
+
+COLORES = {"ok": "#5adc78", "bad": "#ff5a46", "am": "#ffd228", "mu": "#9a8a6a"}
+# Tk en Windows no siempre dibuja los emojis de fuera del plano básico: se cambian por símbolos seguros
+SIMB = {"🛰": "✦", "📦": "▣", "🔴": "●", "🟠": "●", "🟢": "●", "🔥": "✹", "📡": "↺", "🛡": "◈", "⭐": "★", "📰": "", "🔝": "▲"}
+
+
+def seguro(t):
+    for a, b in SIMB.items():
+        t = t.replace(a, b)
+    return t.strip()
+CADA = 10 * 60          # descarga de datos cada 10 minutos
+
+D = {}                  # datos descargados
+E = {"cargo": {}}       # estado del CMDR
+UI = {}
+Q = Queue()
+HILO = None
+PARAR = threading.Event()
+
+
+def plugin_start3(plugin_dir: str) -> str:
+    global HILO
+    HILO = threading.Thread(target=trabajador, name="CDSN-datos", daemon=True)
+    HILO.start()
+    Q.put("descargar")
+    return NOMBRE
+
+
+def plugin_stop() -> None:
+    PARAR.set()
+    Q.put(None)
+    if HILO:
+        HILO.join(timeout=3)
+
+
+def sesion():
+    if timeout_session:
+        return timeout_session.new_session()
+    s = requests.Session()
+    s.headers["User-Agent"] = f"{config.user_agent} CDSN/{VERSION}"
+    return s
+
+
+def trabajador():
+    s, ult = sesion(), 0
+    while not PARAR.is_set():
+        try:
+            orden = Q.get(timeout=30)
+        except Empty:
+            orden = "descargar" if time.time() - ult > CADA else None
+        if orden is None and PARAR.is_set():
+            return
+        if orden != "descargar":
+            continue
+        ult = time.time()
+        nuevo = {}
+        for k, f in L.FICHEROS.items():
+            try:
+                r = s.get(L.BASE + f, params={"v": int(time.time() // 300)}, timeout=20)
+                r.raise_for_status()
+                nuevo[k] = r.text if f.endswith(".txt") else r.json()
+            except Exception as e:
+                logger.warning(f"CDSN: no se pudo leer {f}: {e}")
+        if nuevo:
+            D.update(nuevo)
+            avisa()
+
+
+def avisa():
+    """Pide al hilo de la ventana que repinte (nunca se toca Tk desde otro hilo)."""
+    w = UI.get("frame")
+    if w is not None and not config.shutting_down:
+        try:
+            w.event_generate("<<CDSNPinta>>", when="tail")
+        except Exception:
+            pass
+
+
+def plugin_app(parent: tk.Frame):
+    f = tk.Frame(parent)
+    f.columnconfigure(0, weight=1)
+    UI["frame"] = f
+    UI["tit"] = tk.Label(f, text="CDSN · cargando datos…", anchor="w", font=("TkDefaultFont", 9, "bold"), foreground="#66cbff")
+    UI["tit"].grid(row=0, column=0, sticky="we")
+    UI["lin"] = []
+    for i in range(6):
+        lb = tk.Label(f, text="", anchor="w", justify="left", wraplength=260)
+        lb.grid(row=i + 1, column=0, sticky="we")
+        UI["lin"].append(lb)
+    UI["btn"] = tk.Button(f, text="La Crónica de Sion ↗", command=lambda: webbrowser.open(L.WEB), cursor="hand2")
+    UI["btn"].grid(row=7, column=0, sticky="w", pady=(2, 0))
+    f.bind_all("<<CDSNPinta>>", lambda e: pinta())
+    theme.update(f)
+    return f
+
+
+def pinta():
+    if not UI or not config.get_bool("cdsn_activo", default=True):
+        if UI:
+            UI["tit"]["text"] = "CDSN (desactivado en Ajustes)"
+            for lb in UI["lin"]:
+                lb["text"] = ""
+        return
+    if not D.get("F"):
+        return
+    try:
+        tit, lineas = L.panel(D, E)
+    except Exception as e:
+        logger.exception("CDSN: error al preparar el panel")
+        tit, lineas = "CDSN", [(f"Error: {e}", "bad")]
+    UI["tit"]["text"] = seguro(tit)
+    for i, lb in enumerate(UI["lin"]):
+        if i < len(lineas):
+            t, c = lineas[i]
+            lb["text"] = seguro(t)
+            if c in COLORES:
+                lb["foreground"] = COLORES[c]
+            else:
+                theme.update(lb)
+            lb.grid()
+        else:
+            lb["text"] = ""
+            lb.grid_remove()
+
+
+def journal_entry(cmdr, is_beta, system, station, entry, state):
+    ev = entry.get("event")
+    cambia = False
+    if ev in ("FSDJump", "Location", "CarrierJump"):
+        E.update(sys=entry.get("StarSystem") or system, pos=entry.get("StarPos") or E.get("pos"))
+        if ev != "Location" or not entry.get("Docked"):
+            E.update(station=None, station_fac=None, station_type=None)
+        else:
+            E.update(station=entry.get("StationName"), station_fac=(entry.get("StationFaction") or {}).get("Name"),
+                     station_type=entry.get("StationType"))
+        cambia = True
+    elif ev == "Docked":
+        E.update(sys=entry.get("StarSystem") or system, station=entry.get("StationName"),
+                 station_fac=(entry.get("StationFaction") or {}).get("Name"), station_type=entry.get("StationType"))
+        cambia = True
+    elif ev == "Undocked":
+        E.update(station=None, station_fac=None, station_type=None)
+        cambia = True
+    elif ev == "MarketBuy":
+        E["compra"] = (str(entry.get("Type") or "").lower(), entry.get("BuyPrice") or 0, time.time(), entry.get("Type_Localised"))
+        cambia = True
+    elif ev in ("Cargo", "MarketSell", "MiningRefined", "EjectCargo", "CollectCargo"):
+        cambia = True
+    if state and state.get("Cargo") is not None:
+        E["cargo"] = dict(state.get("Cargo") or {})
+    if cambia:
+        pinta()
+    return None
+
+
+# ---------- Pestaña CDSN en Ajustes ----------
+VAR = {}
+
+
+def plugin_prefs(parent, cmdr, is_beta):
+    f = nb.Frame(parent)
+    VAR["activo"] = tk.BooleanVar(value=config.get_bool("cdsn_activo", default=True))
+    nb.Label(f, text=f"CDSN · Caballeros de Sion · v{VERSION}").grid(row=0, column=0, sticky="w", padx=10, pady=(10, 4))
+    nb.Checkbutton(f, text="Mostrar el panel de CDSN", variable=VAR["activo"]).grid(row=1, column=0, sticky="w", padx=10)
+    nb.Label(f, text="Para que tus saltos actualicen los datos de CDSN, en la pestaña EDDN deja marcadas\n"
+                     "«Send station data» y «Send system and scan data», y DESMARCADA «Delay sending until docked».",
+             justify="left").grid(row=2, column=0, sticky="w", padx=10, pady=8)
+    nb.Label(f, text="Este plugin solo LEE los datos públicos de CDSN en GitHub; no envía nada.").grid(row=3, column=0, sticky="w", padx=10)
+    lk = nb.Label(f, text="Abrir La Crónica de Sion", foreground="blue", cursor="hand2")
+    lk.grid(row=4, column=0, sticky="w", padx=10, pady=8)
+    lk.bind("<Button-1>", lambda e: webbrowser.open(L.WEB))
+    return f
+
+
+def prefs_changed(cmdr, is_beta):
+    if "activo" in VAR:
+        config.set("cdsn_activo", bool(VAR["activo"].get()))
+    pinta()
