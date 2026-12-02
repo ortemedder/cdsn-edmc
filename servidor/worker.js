@@ -13,7 +13,17 @@ async function prepara(env) {
     env.DB.prepare("CREATE INDEX IF NOT EXISTS i_t ON acciones(t)"),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS i_cmdr ON acciones(cmdr)"),
   ]);
+  try { await env.DB.prepare("ALTER TABLE acciones ADD COLUMN grupo TEXT").run(); } catch (e) { /* ya existe */ }
   LISTA = true;
+}
+
+// Una clave por grupo (secretos de Cloudflare). CLAVE sigue valiendo y es la del almirante.
+const GRUPOS = [["CLAVE", "almirante"], ["CLAVE_ALMIRANTE", "almirante"], ["CLAVE_EM", "estado mayor"],
+                ["CLAVE_PILOTOS", "pilotos"], ["CLAVE_NOVATOS", "novatos"]];
+function grupoDe(env, d) {
+  if (!d) return null;
+  for (const [n, g] of GRUPOS) { const k = String(env[n] || "").trim(); if (k && k === d) return g; }
+  return null;
 }
 
 const cors = (o) => ({
@@ -28,9 +38,10 @@ const txt = (s, n) => (typeof s === "string" ? s.slice(0, n).trim() : "");
 const ent = (v, max) => { v = Math.round(Number(v) || 0); return Math.max(0, Math.min(v, max)); };
 
 async function recibir(req, env, o) {
-  const k = String(env.CLAVE || "").trim(), d = String(req.headers.get("X-CDSN-Clave") || "").trim();
-  if (!k) return json({error: "falta CLAVE en el servidor"}, 401, o);
-  if (d !== k) return json({error: "clave incorrecta"}, 401, o);
+  const d = String(req.headers.get("X-CDSN-Clave") || "").trim();
+  if (!GRUPOS.some(([n]) => String(env[n] || "").trim())) return json({error: "falta CLAVE en el servidor"}, 401, o);
+  const grupo = grupoDe(env, d);
+  if (!grupo) return json({error: "clave incorrecta"}, 401, o);
   let L;
   try { L = await req.json(); } catch { return json({error: "json"}, 400, o); }
   if (!Array.isArray(L)) L = [L];
@@ -40,11 +51,11 @@ async function recibir(req, env, o) {
     const cmdr = txt(a.cmdr, 40), tipo = txt(a.tipo, 20), t = ent(a.t, ahora + 3600);
     if (!cmdr || !TIPOS.has(tipo) || t < ahora - 30 * 86400) continue;   // nada de más de 30 días
     const huella = txt(a.huella, 80) || `${cmdr}|${tipo}|${t}|${a.valor}`;
-    st.push(env.DB.prepare("INSERT OR IGNORE INTO acciones (t, recibido, cmdr, tipo, sistema, estacion, valor, inf, detalle, huella) VALUES (?,?,?,?,?,?,?,?,?,?)")
-      .bind(t, ahora, cmdr, tipo, txt(a.sistema, 80), txt(a.estacion, 80), ent(a.valor, 2e9), ent(a.inf, 5), txt(a.detalle, 120), huella));
+    st.push(env.DB.prepare("INSERT OR IGNORE INTO acciones (t, recibido, cmdr, tipo, sistema, estacion, valor, inf, detalle, huella, grupo) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+      .bind(t, ahora, cmdr, tipo, txt(a.sistema, 80), txt(a.estacion, 80), ent(a.valor, 2e9), ent(a.inf, 5), txt(a.detalle, 120), huella, grupo));
   }
   if (st.length) await env.DB.batch(st);
-  return json({ok: true, guardadas: st.length}, 200, o);
+  return json({ok: true, guardadas: st.length, grupo}, 200, o);
 }
 
 async function resumen(env, o, ctx, req) {
