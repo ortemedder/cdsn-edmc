@@ -3,6 +3,7 @@ name = "cdsn"
 main = "worker.js"
 compatibility_date = "2025-11-01"
 workers_dev = true
+keep_vars = true   # no borrar las variables puestas a mano en el panel al desplegar
 
 [[d1_databases]]
 binding = "DB"
