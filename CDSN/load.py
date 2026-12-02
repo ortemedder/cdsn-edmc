@@ -14,6 +14,8 @@ import webbrowser
 from queue import Queue, Empty
 
 import myNotebook as nb
+from tkinter import ttk
+_Entrada = getattr(nb, "EntryMenu", None) or getattr(nb, "Entry", None) or ttk.Entry   # EDMC 5.x ya no trae nb.Entry
 from config import appname, config
 from theme import theme
 
@@ -28,7 +30,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # para importar cdsn_logica.py de esta misma carpeta
 import cdsn_logica as L
 
-VERSION = "0.2.1"
+VERSION = "0.2.4"
 NOMBRE = "CDSN"
 plugin_name = __name__.split(".")[0] if "." in __name__ else "CDSN"
 logger = logging.getLogger(f"{appname}.{plugin_name}")
@@ -331,7 +333,7 @@ def _prefs(parent):
               nb.Checkbutton(f, text="Compartir con CDSN lo que hago por la facción (misiones, comercio, minería, recompensas, exploración, combate)",
                              variable=VAR["comp"]),
               nb.Label(f, text="Clave de escuadrón (te la da el almirante):"),
-              nb.Entry(f, textvariable=VAR["clave"], width=32),
+              _Entrada(f, textvariable=VAR["clave"], width=32),
               nb.Label(f, text="Solo se envía lo que haces A FAVOR DE CDSN y tu nombre de CMDR; nunca dónde estás ni nada más.")):
         w.grid(row=r, column=0, sticky="w", padx=10, pady=3)
         r += 1
