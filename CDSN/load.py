@@ -28,7 +28,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # para importar cdsn_logica.py de esta misma carpeta
 import cdsn_logica as L
 
-VERSION = "0.2"
+VERSION = "0.2.1"
 NOMBRE = "CDSN"
 plugin_name = __name__.split(".")[0] if "." in __name__ else "CDSN"
 logger = logging.getLogger(f"{appname}.{plugin_name}")
@@ -110,10 +110,30 @@ def trabajador():
             avisa()
 
 
+DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def clave_fichero():
+    """v0.2.1: la clave también puede ir en un fichero clave.txt dentro de la carpeta CDSN (si la pestaña no sale)."""
+    try:
+        with open(os.path.join(DIR, "clave.txt"), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def compartiendo():
+    return bool(config.get_bool("cdsn_compartir", default=False) or clave_fichero())
+
+
+def clave():
+    return (config.get_str("cdsn_clave", default="") or "").strip() or clave_fichero()
+
+
 def enviar(s):
     """v0.2: manda las acciones pendientes al servidor de CDSN (solo si el CMDR lo ha activado)."""
-    clave = config.get_str("cdsn_clave", default="").strip()
-    if not config.get_bool("cdsn_compartir", default=False) or not clave:
+    k = clave()
+    if not compartiendo() or not k:
         with PL:
             PEND.clear()
         return
@@ -122,7 +142,7 @@ def enviar(s):
     if not lote:
         return
     try:
-        r = s.post(SERVIDOR + "/accion", json=lote, headers={"X-CDSN-Clave": clave}, timeout=20)
+        r = s.post(SERVIDOR + "/accion", json=lote, headers={"X-CDSN-Clave": k}, timeout=20)
         if r.status_code == 401:
             logger.warning("CDSN: la clave de escuadrón no es correcta")
             E["envio"] = "clave incorrecta"
@@ -138,7 +158,7 @@ def enviar(s):
 
 
 def comparte(cmdr, tipo, sistema, estacion, valor=0, inf=0, detalle="", entry=None):
-    if not config.get_bool("cdsn_compartir", default=False):
+    if not compartiendo():
         return
     t = int(time.time())
     if entry and entry.get("timestamp"):
@@ -196,7 +216,7 @@ def pinta():
     except Exception as e:
         logger.exception("CDSN: error al preparar el panel")
         tit, lineas = "CDSN", [(f"Error: {e}", "bad")]
-    if config.get_bool("cdsn_compartir", default=False) and E.get("envio"):
+    if compartiendo() and E.get("envio"):
         lineas = list(lineas)[:5] + [(f"↑ Compartir: {E['envio']}", "mu")]   # v0.2
     UI["tit"]["text"] = seguro(tit)
     for i, lb in enumerate(UI["lin"]):
@@ -282,26 +302,33 @@ VAR = {}
 
 
 def plugin_prefs(parent, cmdr, is_beta):
+    try:
+        return _prefs(parent)
+    except Exception:
+        logger.exception("CDSN: no se pudo crear la pestaña de ajustes")
+        f = nb.Frame(parent)
+        nb.Label(f, text="CDSN: error al crear esta pestaña (mira el registro de EDMC).\n"
+                         "Para compartir, pon la clave en un fichero clave.txt dentro de la carpeta del plugin CDSN.").grid(padx=10, pady=10)
+        return f
+
+
+def _prefs(parent):
     f = nb.Frame(parent)
-    VAR["activo"] = tk.BooleanVar(value=config.get_bool("cdsn_activo", default=True))
-    nb.Label(f, text=f"CDSN · Caballeros de Sion · v{VERSION}").grid(row=0, column=0, sticky="w", padx=10, pady=(10, 4))
-    nb.Checkbutton(f, text="Mostrar el panel de CDSN", variable=VAR["activo"]).grid(row=1, column=0, sticky="w", padx=10)
-    VAR["comp"] = tk.BooleanVar(value=config.get_bool("cdsn_compartir", default=False))
-    VAR["clave"] = tk.StringVar(value=config.get_str("cdsn_clave", default=""))
-    nb.Checkbutton(f, text="Compartir con CDSN lo que hago por la facción (misiones, comercio, minería, recompensas, exploración, combate)",
-                   variable=VAR["comp"]).grid(row=5, column=0, sticky="w", padx=10, pady=(10, 0))
-    nb.Label(f, text="Clave de escuadrón (te la da el almirante):").grid(row=6, column=0, sticky="w", padx=10)
-    nb.Entry(f, textvariable=VAR["clave"], width=30, show="•").grid(row=7, column=0, sticky="w", padx=10)
-    nb.Label(f, text="Solo se envía lo que haces A FAVOR DE CDSN y tu nombre de CMDR; nunca dónde estás ni nada más.\n"
-                     "Sirve para la pestaña «Contribuciones» de la web y para que el escuadrón sepa quién ayuda.",
-             justify="left").grid(row=8, column=0, sticky="w", padx=10, pady=(2, 8))
-    nb.Label(f, text="Para que tus saltos actualicen los datos de CDSN, en la pestaña EDDN deja marcadas\n"
-                     "«Send station data» y «Send system and scan data», y DESMARCADA «Delay sending until docked».",
-             justify="left").grid(row=2, column=0, sticky="w", padx=10, pady=8)
-    nb.Label(f, text="El panel solo LEE los datos públicos de CDSN. Compartir (abajo) está DESACTIVADO de serie.").grid(row=3, column=0, sticky="w", padx=10)
-    lk = nb.Label(f, text="Abrir La Crónica de Sion", foreground="blue", cursor="hand2")
-    lk.grid(row=4, column=0, sticky="w", padx=10, pady=8)
-    lk.bind("<Button-1>", lambda e: webbrowser.open(L.WEB))
+    VAR["activo"] = tk.BooleanVar(value=bool(config.get_bool("cdsn_activo", default=True)))
+    VAR["comp"] = tk.BooleanVar(value=bool(config.get_bool("cdsn_compartir", default=False)))
+    VAR["clave"] = tk.StringVar(value=(config.get_str("cdsn_clave", default="") or ""))
+    r = 0
+    for w in (nb.Label(f, text=f"CDSN · Caballeros de Sion · v{VERSION}"),
+              nb.Checkbutton(f, text="Mostrar el panel de CDSN", variable=VAR["activo"]),
+              nb.Label(f, text="Para que tus saltos actualicen los datos de CDSN, en la pestaña EDDN deja marcadas «Send station data»\n"
+                               "y «Send system and scan data», y DESMARCADA «Delay sending until docked»."),
+              nb.Checkbutton(f, text="Compartir con CDSN lo que hago por la facción (misiones, comercio, minería, recompensas, exploración, combate)",
+                             variable=VAR["comp"]),
+              nb.Label(f, text="Clave de escuadrón (te la da el almirante):"),
+              nb.Entry(f, textvariable=VAR["clave"], width=32),
+              nb.Label(f, text="Solo se envía lo que haces A FAVOR DE CDSN y tu nombre de CMDR; nunca dónde estás ni nada más.")):
+        w.grid(row=r, column=0, sticky="w", padx=10, pady=3)
+        r += 1
     return f
 
 
