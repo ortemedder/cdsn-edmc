@@ -1,0 +1,66 @@
+// Worker «cdsn» (Cloudflare) · recibe las acciones que comparten los CMDR desde el plugin de EDMC
+// y publica un resumen para la web. Necesita: enlace D1 llamado DB (base «cdsn») y el secreto CLAVE.
+const WEB = "https://ortemedder.github.io";
+const TIPOS = new Set(["mision", "comercio", "mineria", "recompensa", "bonos", "exploracion", "zc"]);
+const MAX = 200;   // acciones por envío
+
+const cors = (o) => ({
+  "Access-Control-Allow-Origin": o && o.startsWith(WEB) ? o : WEB,
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, X-CDSN-Clave",
+  "Vary": "Origin",
+});
+const json = (d, st, o, extra) => new Response(JSON.stringify(d), {status: st || 200,
+  headers: {"Content-Type": "application/json; charset=utf-8", ...cors(o), ...(extra || {})}});
+const txt = (s, n) => (typeof s === "string" ? s.slice(0, n).trim() : "");
+const ent = (v, max) => { v = Math.round(Number(v) || 0); return Math.max(0, Math.min(v, max)); };
+
+async function recibir(req, env, o) {
+  if (!env.CLAVE || req.headers.get("X-CDSN-Clave") !== env.CLAVE) return json({error: "clave incorrecta"}, 401, o);
+  let L;
+  try { L = await req.json(); } catch { return json({error: "json"}, 400, o); }
+  if (!Array.isArray(L)) L = [L];
+  if (L.length > MAX) return json({error: "demasiadas"}, 413, o);
+  const ahora = Math.floor(Date.now() / 1000), st = [];
+  for (const a of L) {
+    const cmdr = txt(a.cmdr, 40), tipo = txt(a.tipo, 20), t = ent(a.t, ahora + 3600);
+    if (!cmdr || !TIPOS.has(tipo) || t < ahora - 30 * 86400) continue;   // nada de más de 30 días
+    const huella = txt(a.huella, 80) || `${cmdr}|${tipo}|${t}|${a.valor}`;
+    st.push(env.DB.prepare("INSERT OR IGNORE INTO acciones (t, recibido, cmdr, tipo, sistema, estacion, valor, inf, detalle, huella) VALUES (?,?,?,?,?,?,?,?,?,?)")
+      .bind(t, ahora, cmdr, tipo, txt(a.sistema, 80), txt(a.estacion, 80), ent(a.valor, 2e9), ent(a.inf, 5), txt(a.detalle, 120), huella));
+  }
+  if (st.length) await env.DB.batch(st);
+  return json({ok: true, guardadas: st.length}, 200, o);
+}
+
+async function resumen(env, o, ctx, req) {
+  const cache = caches.default, clave = new Request(new URL("/resumen", req.url).toString());
+  const c = await cache.match(clave);
+  if (c) { const r = new Response(c.body, c); for (const [k, v] of Object.entries(cors(o))) r.headers.set(k, v); return r; }
+  const ahora = Math.floor(Date.now() / 1000), d7 = ahora - 7 * 86400, d30 = ahora - 30 * 86400;
+  const q = (sql, ...b) => env.DB.prepare(sql).bind(...b).all().then(r => r.results);
+  const [cm7, cm30, sis7, ult] = await Promise.all([
+    q("SELECT cmdr, tipo, COUNT(*) n, SUM(valor) v, SUM(inf) inf FROM acciones WHERE t>=? GROUP BY cmdr, tipo", d7),
+    q("SELECT cmdr, COUNT(*) n, SUM(valor) v, SUM(inf) inf FROM acciones WHERE t>=? GROUP BY cmdr", d30),
+    q("SELECT sistema, COUNT(*) n, SUM(inf) inf, SUM(valor) v, COUNT(DISTINCT cmdr) c FROM acciones WHERE t>=? AND sistema<>'' GROUP BY sistema ORDER BY n DESC LIMIT 30", d7),
+    q("SELECT t, cmdr, tipo, sistema, valor, inf FROM acciones ORDER BY t DESC LIMIT 20"),
+  ]);
+  const d = {t: ahora, semana: cm7, mes: cm30, sistemas: sis7, ultimas: ult};
+  const r = json(d, 200, o, {"Cache-Control": "public, max-age=300"});
+  ctx.waitUntil(cache.put(clave, r.clone()));
+  return r;
+}
+
+export default {
+  async fetch(req, env, ctx) {
+    const u = new URL(req.url), o = req.headers.get("Origin") || "";
+    if (req.method === "OPTIONS") return new Response(null, {headers: cors(o)});
+    try {
+      if (u.pathname === "/accion" && req.method === "POST") return await recibir(req, env, o);
+      if (u.pathname === "/resumen" && req.method === "GET") return await resumen(env, o, ctx, req);
+      return new Response("CDSN · Caballeros de Sion · servidor de contribuciones", {headers: {"Content-Type": "text/plain; charset=utf-8"}});
+    } catch (e) {
+      return json({error: String(e && e.message || e)}, 500, o);
+    }
+  },
+};

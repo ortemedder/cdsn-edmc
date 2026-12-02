@@ -28,7 +28,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # para importar cdsn_logica.py de esta misma carpeta
 import cdsn_logica as L
 
-VERSION = "0.1"
+VERSION = "0.2"
 NOMBRE = "CDSN"
 plugin_name = __name__.split(".")[0] if "." in __name__ else "CDSN"
 logger = logging.getLogger(f"{appname}.{plugin_name}")
@@ -43,6 +43,9 @@ def seguro(t):
         t = t.replace(a, b)
     return t.strip()
 CADA = 10 * 60          # descarga de datos cada 10 minutos
+SERVIDOR = "https://cdsn.ortemedder-de7.workers.dev"   # v0.2: servidor de contribuciones (Cloudflare)
+PEND = []               # v0.2: acciones pendientes de enviar
+PL = threading.Lock()
 
 D = {}                  # datos descargados
 E = {"cargo": {}}       # estado del CMDR
@@ -61,6 +64,10 @@ def plugin_start3(plugin_dir: str) -> str:
 
 
 def plugin_stop() -> None:
+    try:
+        enviar(sesion())                    # v0.2: lo pendiente, antes de cerrar
+    except Exception:
+        pass
     PARAR.set()
     Q.put(None)
     if HILO:
@@ -84,6 +91,9 @@ def trabajador():
             orden = "descargar" if time.time() - ult > CADA else None
         if orden is None and PARAR.is_set():
             return
+        if orden == "enviar" or (orden is None and PEND):
+            enviar(s)
+            continue
         if orden != "descargar":
             continue
         ult = time.time()
@@ -98,6 +108,50 @@ def trabajador():
         if nuevo:
             D.update(nuevo)
             avisa()
+
+
+def enviar(s):
+    """v0.2: manda las acciones pendientes al servidor de CDSN (solo si el CMDR lo ha activado)."""
+    clave = config.get_str("cdsn_clave", default="").strip()
+    if not config.get_bool("cdsn_compartir", default=False) or not clave:
+        with PL:
+            PEND.clear()
+        return
+    with PL:
+        lote, PEND[:] = PEND[:200], PEND[200:]
+    if not lote:
+        return
+    try:
+        r = s.post(SERVIDOR + "/accion", json=lote, headers={"X-CDSN-Clave": clave}, timeout=20)
+        if r.status_code == 401:
+            logger.warning("CDSN: la clave de escuadrón no es correcta")
+            E["envio"] = "clave incorrecta"
+        else:
+            r.raise_for_status()
+            E["envio"] = f"{len(lote)} acciones enviadas {time.strftime('%H:%M')}"
+    except Exception as e:
+        logger.warning(f"CDSN: no se pudo enviar: {e}")
+        with PL:
+            PEND[:0] = lote[-500:]          # se reintenta más tarde (como mucho 500)
+        E["envio"] = "sin conexión, se reintentará"
+    avisa()
+
+
+def comparte(cmdr, tipo, sistema, estacion, valor=0, inf=0, detalle="", entry=None):
+    if not config.get_bool("cdsn_compartir", default=False):
+        return
+    t = int(time.time())
+    if entry and entry.get("timestamp"):
+        try:
+            t = int(time.mktime(time.strptime(entry["timestamp"], "%Y-%m-%dT%H:%M:%SZ")) - time.timezone)
+        except Exception:
+            pass
+    with PL:
+        PEND.append({"cmdr": cmdr, "tipo": tipo, "t": t, "sistema": sistema or "", "estacion": estacion or "",
+                     "valor": int(valor or 0), "inf": int(inf or 0), "detalle": detalle[:120],
+                     "huella": f"{cmdr}|{tipo}|{(entry or {}).get('timestamp', t)}|{(entry or {}).get('MissionID', '')}|{valor}"})
+    if len(PEND) >= 20:
+        Q.put("enviar")
 
 
 def avisa():
@@ -142,6 +196,8 @@ def pinta():
     except Exception as e:
         logger.exception("CDSN: error al preparar el panel")
         tit, lineas = "CDSN", [(f"Error: {e}", "bad")]
+    if config.get_bool("cdsn_compartir", default=False) and E.get("envio"):
+        lineas = list(lineas)[:5] + [(f"↑ Compartir: {E['envio']}", "mu")]   # v0.2
     UI["tit"]["text"] = seguro(tit)
     for i, lb in enumerate(UI["lin"]):
         if i < len(lineas):
@@ -180,11 +236,45 @@ def journal_entry(cmdr, is_beta, system, station, entry, state):
         cambia = True
     elif ev in ("Cargo", "MarketSell", "MiningRefined", "EjectCargo", "CollectCargo"):
         cambia = True
+    # v0.2: acciones a favor de CDSN (solo si el CMDR comparte)
+    try:
+        registra(cmdr, system, station, entry)
+    except Exception:
+        logger.exception("CDSN: error al registrar una acción")
     if state and state.get("Cargo") is not None:
         E["cargo"] = dict(state.get("Cargo") or {})
     if cambia:
         pinta()
     return None
+
+
+def registra(cmdr, system, station, entry):
+    ev, en_cdsn = entry.get("event"), E.get("station_fac") == L.FAC
+    if ev == "MissionCompleted":
+        inf = 0
+        for fe in entry.get("FactionEffects") or []:
+            if fe.get("Faction") == L.FAC:
+                for i in fe.get("Influence") or []:
+                    if "Up" in (i.get("Trend") or "") or not i.get("Trend"):
+                        inf = max(inf, len(i.get("Influence") or ""))
+        if inf or entry.get("Faction") == L.FAC:
+            comparte(cmdr, "mision", system, station, entry.get("Reward") or 0, inf, entry.get("LocalisedName") or entry.get("Name") or "", entry)
+    elif ev == "MarketSell" and en_cdsn:
+        cnt, pv, pc = entry.get("Count") or 0, entry.get("SellPrice") or 0, entry.get("AvgPricePaid") or 0
+        if pv > pc:
+            minado = pc == 0 and str(entry.get("Type") or "").lower() in L.MINER
+            comparte(cmdr, "mineria" if minado else "comercio", system, station, (pv - pc) * cnt, 0,
+                     f"{entry.get('Type_Localised') or entry.get('Type')} · {cnt} t", entry)
+    elif ev == "RedeemVoucher":
+        for f in entry.get("Factions") or []:
+            if f.get("Faction") == L.FAC and f.get("Amount"):
+                comparte(cmdr, "bonos" if entry.get("Type") == "CombatBond" else "recompensa", system, station, f["Amount"], 0, entry.get("Type") or "", entry)
+        if entry.get("Faction") == L.FAC and entry.get("Amount") and not entry.get("Factions"):
+            comparte(cmdr, "bonos" if entry.get("Type") == "CombatBond" else "recompensa", system, station, entry["Amount"], 0, entry.get("Type") or "", entry)
+    elif ev in ("SellExplorationData", "MultiSellExplorationData") and en_cdsn:
+        comparte(cmdr, "exploracion", system, station, entry.get("TotalEarnings") or entry.get("BaseValue") or 0, 0, "", entry)
+    elif ev == "FactionKillBond" and entry.get("AwardingFaction") == L.FAC:
+        comparte(cmdr, "zc", system, station, entry.get("Reward") or 0, 0, "baja en zona de conflicto", entry)
 
 
 # ---------- Pestaña CDSN en Ajustes ----------
@@ -196,10 +286,19 @@ def plugin_prefs(parent, cmdr, is_beta):
     VAR["activo"] = tk.BooleanVar(value=config.get_bool("cdsn_activo", default=True))
     nb.Label(f, text=f"CDSN · Caballeros de Sion · v{VERSION}").grid(row=0, column=0, sticky="w", padx=10, pady=(10, 4))
     nb.Checkbutton(f, text="Mostrar el panel de CDSN", variable=VAR["activo"]).grid(row=1, column=0, sticky="w", padx=10)
+    VAR["comp"] = tk.BooleanVar(value=config.get_bool("cdsn_compartir", default=False))
+    VAR["clave"] = tk.StringVar(value=config.get_str("cdsn_clave", default=""))
+    nb.Checkbutton(f, text="Compartir con CDSN lo que hago por la facción (misiones, comercio, minería, recompensas, exploración, combate)",
+                   variable=VAR["comp"]).grid(row=5, column=0, sticky="w", padx=10, pady=(10, 0))
+    nb.Label(f, text="Clave de escuadrón (te la da el almirante):").grid(row=6, column=0, sticky="w", padx=10)
+    nb.Entry(f, textvariable=VAR["clave"], width=30, show="•").grid(row=7, column=0, sticky="w", padx=10)
+    nb.Label(f, text="Solo se envía lo que haces A FAVOR DE CDSN y tu nombre de CMDR; nunca dónde estás ni nada más.\n"
+                     "Sirve para la pestaña «Contribuciones» de la web y para que el escuadrón sepa quién ayuda.",
+             justify="left").grid(row=8, column=0, sticky="w", padx=10, pady=(2, 8))
     nb.Label(f, text="Para que tus saltos actualicen los datos de CDSN, en la pestaña EDDN deja marcadas\n"
                      "«Send station data» y «Send system and scan data», y DESMARCADA «Delay sending until docked».",
              justify="left").grid(row=2, column=0, sticky="w", padx=10, pady=8)
-    nb.Label(f, text="Este plugin solo LEE los datos públicos de CDSN en GitHub; no envía nada.").grid(row=3, column=0, sticky="w", padx=10)
+    nb.Label(f, text="El panel solo LEE los datos públicos de CDSN. Compartir (abajo) está DESACTIVADO de serie.").grid(row=3, column=0, sticky="w", padx=10)
     lk = nb.Label(f, text="Abrir La Crónica de Sion", foreground="blue", cursor="hand2")
     lk.grid(row=4, column=0, sticky="w", padx=10, pady=8)
     lk.bind("<Button-1>", lambda e: webbrowser.open(L.WEB))
@@ -209,4 +308,7 @@ def plugin_prefs(parent, cmdr, is_beta):
 def prefs_changed(cmdr, is_beta):
     if "activo" in VAR:
         config.set("cdsn_activo", bool(VAR["activo"].get()))
+    if "comp" in VAR:
+        config.set("cdsn_compartir", bool(VAR["comp"].get()))
+        config.set("cdsn_clave", VAR["clave"].get().strip())
     pinta()
