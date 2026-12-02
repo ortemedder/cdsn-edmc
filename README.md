@@ -10,9 +10,13 @@ Cambia solo según dónde estás:
 - **Con minerales en la bodega:** la estación de CDSN que mejor los paga.
 - **En cualquier otro sitio:** el titular del último parte de La Crónica de Sion.
 
-Solo **lee** los datos públicos de CDSN en GitHub (`ortemedder/cdsn-datos`). **No envía nada.**
+El panel solo **lee** los datos públicos de CDSN en GitHub (`ortemedder/cdsn-datos`).
+
+**Compartir (opcional, desde la v0.2):** en la pestaña **CDSN** de los ajustes puedes activar «Compartir con CDSN lo que hago por la facción» y poner la **clave de escuadrón** que te da el almirante. Entonces se envía al servidor de CDSN solo lo que haces **a favor de Caballeros de Sion** (misiones con su influencia, ventas con beneficio y minería en sus estaciones, recompensas y bonos de CDSN, exploración vendida en sus estaciones y bajas en zonas de conflicto) con tu nombre de CMDR. Nunca dónde estás ni nada más. Viene **desactivado**.
 
 ## Instalación (2 minutos)
+
+Para actualizar, igual: sustituye la carpeta `CDSN` por la nueva y reinicia EDMC.
 
 1. Descarga este repositorio: botón verde **Code → Download ZIP**.
 2. En EDMC: **File → Settings → Plugins → Open** (abre la carpeta de plugins).
@@ -28,3 +32,6 @@ En EDMC, **File → Settings → EDDN**:
 
 ---
 Creado por ortemedder@gmail.com (almirante ORTEM ED DER) con Claude.
+
+## Servidor
+El código del servidor de contribuciones (Cloudflare) está en la carpeta `servidor/`; los CMDR no lo necesitan.
