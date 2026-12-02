@@ -1,4 +1,4 @@
-# Servidor de contribuciones de CDSN (Cloudflare Worker + D1)
+# Servidor de contribuciones de CDSN (Cloudflare Worker + D1) · v1
 
 Recibe lo que los CMDR comparten desde el plugin de EDMC (solo si lo activan) y publica un resumen para la web.
 Dirección: https://cdsn.ortemedder-de7.workers.dev · base de datos D1: `cdsn`.
