@@ -1,0 +1,13 @@
+# Configuración del Worker «cdsn» para que Cloudflare lo despliegue solo desde GitHub (Workers Builds)
+name = "cdsn"
+main = "worker.js"
+compatibility_date = "2025-11-01"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "cdsn"
+database_id = "e5b23fc6-1b3a-4c53-9811-be26fc9049ea"
+
+# La clave de escuadrón NO va aquí: se pone en Cloudflare como secreto CLAVE
+# (Workers → cdsn → Settings → Variables and Secrets) y se conserva entre despliegues.

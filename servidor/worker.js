@@ -4,6 +4,18 @@ const WEB = "https://ortemedder.github.io";
 const TIPOS = new Set(["mision", "comercio", "mineria", "recompensa", "bonos", "exploracion", "zc"]);
 const MAX = 200;   // acciones por envío
 
+// La tabla se crea sola la primera vez (así no hace falta pegar schema.sql en la consola de D1)
+let LISTA = false;
+async function prepara(env) {
+  if (LISTA) return;
+  await env.DB.batch([
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS acciones (id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER NOT NULL, recibido INTEGER NOT NULL, cmdr TEXT NOT NULL, tipo TEXT NOT NULL, sistema TEXT, estacion TEXT, valor INTEGER DEFAULT 0, inf INTEGER DEFAULT 0, detalle TEXT, huella TEXT UNIQUE)"),
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS i_t ON acciones(t)"),
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS i_cmdr ON acciones(cmdr)"),
+  ]);
+  LISTA = true;
+}
+
 const cors = (o) => ({
   "Access-Control-Allow-Origin": o && o.startsWith(WEB) ? o : WEB,
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
@@ -56,6 +68,7 @@ export default {
     const u = new URL(req.url), o = req.headers.get("Origin") || "";
     if (req.method === "OPTIONS") return new Response(null, {headers: cors(o)});
     try {
+      if (u.pathname === "/accion" || u.pathname === "/resumen") await prepara(env);
       if (u.pathname === "/accion" && req.method === "POST") return await recibir(req, env, o);
       if (u.pathname === "/resumen" && req.method === "GET") return await resumen(env, o, ctx, req);
       return new Response("CDSN · Caballeros de Sion · servidor de contribuciones", {headers: {"Content-Type": "text/plain; charset=utf-8"}});

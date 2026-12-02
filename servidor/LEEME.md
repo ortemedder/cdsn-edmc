@@ -5,12 +5,19 @@ Dirección: https://cdsn.ortemedder-de7.workers.dev · base de datos D1: `cdsn`.
 
 ## Montarlo (una vez, desde el panel de Cloudflare)
 
-1. **Tabla:** Storage & Databases → D1 → `cdsn` → **Console** → pega el contenido de `schema.sql` → **Execute**.
-2. **Código:** Workers → `cdsn` → **Edit code** → borra lo que hay, pega `worker.js` → **Deploy**.
-3. **Base de datos al Worker:** Workers → `cdsn` → **Settings → Bindings → Add → D1 database** · *Variable name* `DB` · *D1 database* `cdsn` → **Save/Deploy**.
-4. **Clave de escuadrón:** Workers → `cdsn` → **Settings → Variables and Secrets → Add** · *Type* **Secret** · *Name* `CLAVE` · *Value* la clave que inventes → **Deploy**.
+Cloudflare coge el código de este repositorio y lo vuelve a desplegar solo cada vez que se fusiona algo en `main`.
+
+1. **Conectar con GitHub:** Workers → `cdsn` → **Settings → Build → Connect** (Git repository).
+   Autoriza la app de Cloudflare en GitHub (solo el repositorio `cdsn-edmc`) y elige:
+   - *Repository*: `ortemedder/cdsn-edmc` · *Branch*: `main`
+   - *Root directory* (o *Path*): `servidor`
+   - *Build command*: vacío · *Deploy command*: `npx wrangler deploy`
+   Guarda. Hará el primer despliegue solo (la base de datos D1 ya va enlazada en `wrangler.toml`).
+2. **Clave de escuadrón:** Workers → `cdsn` → **Settings → Variables and Secrets → Add** · *Type* **Secret** · *Name* `CLAVE` · *Value* la clave que inventes → **Deploy**.
    Es la que los CMDR ponen en EDMC (pestaña CDSN). Si se filtra, cámbiala aquí y avisa en Discord.
-5. **Prueba:** abre https://cdsn.ortemedder-de7.workers.dev/resumen → debe salir un JSON (vacío al principio).
+3. **Prueba:** abre https://cdsn.ortemedder-de7.workers.dev/resumen → debe salir un JSON (vacío al principio). La tabla se crea sola la primera vez.
+
+`schema.sql` queda como referencia; no hace falta pegarlo.
 
 ## Direcciones
 - `POST /accion` (cabecera `X-CDSN-Clave`): lista de acciones `{cmdr, tipo, t, sistema, estacion, valor, inf, detalle, huella}`.
