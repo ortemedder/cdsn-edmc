@@ -31,7 +31,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # para importar cdsn_logica.py de esta misma carpeta
 import cdsn_logica as L
 
-VERSION = "0.2.5"
+VERSION = "0.2.6"
 NOMBRE = "CDSN"
 plugin_name = __name__.split(".")[0] if "." in __name__ else "CDSN"
 logger = logging.getLogger(f"{appname}.{plugin_name}")
@@ -60,7 +60,7 @@ PARAR = threading.Event()
 
 # ---------- v0.2.5: se actualiza solo desde GitHub (ortemedder/cdsn-edmc, rama main) ----------
 REPO = "https://raw.githubusercontent.com/ortemedder/cdsn-edmc/main/CDSN/"
-ACT_FICHEROS = ("load.py", "cdsn_logica.py", "LEEME.txt")
+ACT_FICHEROS = ("load.py", "cdsn_logica.py", "LEEME.txt", "MANUAL.txt")
 ACT_CADA = 6 * 3600
 AUTO = {"on": True, "ult": 0}
 

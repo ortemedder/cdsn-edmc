@@ -1,0 +1,141 @@
+==============================================================
+  PLUGIN CDSN PARA EDMC · MANUAL
+  Caballeros de Sion · Elite Dangerous
+==============================================================
+
+QUÉ ES
+------
+Un añadido para EDMC (Elite Dangerous Market Connector) que pone
+un panel de Caballeros de Sion (CDSN) dentro de la ventana de EDMC.
+Te dice qué hacer por la facción según dónde estés y, si quieres,
+cuenta lo que haces por CDSN para el ranking del escuadrón.
+
+Necesitas: Windows, Elite Dangerous y EDMC 5 o más nuevo
+(https://github.com/EDCD/EDMarketConnector/releases).
+
+
+1. INSTALACIÓN (2 minutos)
+--------------------------
+1) Consigue el ZIP del plugin (te lo pasa el almirante, o en
+   https://github.com/ortemedder/cdsn-edmc → botón verde
+   «Code» → «Download ZIP»).
+2) Abre EDMC → File → Settings → pestaña Plugins → botón «Open».
+   Se abre la carpeta de plugins.
+3) Copia dentro la carpeta «CDSN» del ZIP (la que tiene load.py).
+   Debe quedar así:  ...\EDMarketConnector\plugins\CDSN\load.py
+4) Cierra EDMC del todo y vuelve a abrirlo.
+
+Verás el panel CDSN debajo de System / Station y una pestaña
+«CDSN» en File → Settings.
+
+Solo se instala a mano la primera vez: después se actualiza solo
+(ver apartado 5).
+
+
+2. AJUSTE IMPRESCINDIBLE DE EDDN
+--------------------------------
+Para que tus saltos actualicen los datos de CDSN (la web, el
+radar y el parte de la IA viven de esto):
+
+EDMC → File → Settings → pestaña EDDN:
+  [X] Send station data to the Elite Dangerous Data Network
+  [X] Send system and scan data to the Elite Dangerous Data Network
+  [ ] Delay sending until docked        ← DESMARCADA
+
+Así basta con saltar a un sistema y hacer el escáner de
+exploración (no hace falta atracar).
+
+
+3. QUÉ HACE EL PANEL
+--------------------
+Cambia solo según dónde estés:
+
+- En un sistema de CDSN: nuestra influencia, si es bastión, la
+  alerta del momento, la tarea del último parte de la IA y los
+  puntos de minería.
+- Atracado en una estación de CDSN: «vender aquí sube nuestra
+  influencia», lo que mejor paga y la demanda. Consejo: no vendas
+  más del 5 % de la demanda de golpe.
+- Atracado en un portanaves con minerales: aviso de que vender
+  ahí NO sube a CDSN.
+- Al comprar mercancía: a qué estación de CDSN llevarla y cuánto
+  se gana por tonelada.
+- Con minerales en la bodega: la estación de CDSN que mejor los
+  paga.
+- En cualquier otro sitio: el titular del último parte de
+  La Crónica de Sion.
+
+Los datos se descargan cada 10 minutos de los datos públicos de
+CDSN. El panel se puede ocultar en Settings → CDSN.
+
+
+4. COMPARTIR LO QUE HACES POR CDSN (opcional)
+---------------------------------------------
+Viene DESACTIVADO. Para activarlo:
+1) File → Settings → pestaña CDSN.
+2) Marca «Compartir con CDSN lo que hago por la facción».
+3) Escribe la clave de escuadrón que te da el almirante.
+4) OK.
+
+Qué se envía (solo lo que es A FAVOR DE CDSN):
+- Misiones entregadas que dan influencia a CDSN.
+- Ventas con beneficio y minería vendida en estaciones de CDSN.
+- Bonos y recompensas cobrados de CDSN.
+- Datos de exploración vendidos en estaciones de CDSN.
+- Bajas en zonas de conflicto a favor de CDSN.
+
+Con cada acción va: tu nombre de CMDR, la hora, el tipo, el
+sistema y la estación donde la hiciste, los créditos, la
+influencia y un detalle corto (el nombre de la misión o la
+mercancía). Se envía en menos de un minuto.
+
+Qué NO se envía nunca: por dónde vuelas, tu nave, tu bodega, lo
+que hagas para otras facciones ni nada más de tu partida.
+
+La línea «↑ Compartir» del panel dice qué pasó en el último envío:
+- «1 acciones enviadas 18:20» → a esa hora se envió una acción
+  (lo último que hiciste por CDSN). No es un total.
+- «clave incorrecta (N guardadas)» → la clave no es la buena.
+  Revísala o pídesela al almirante. Las acciones NO se pierden:
+  se guardan y se envían solas cuando la clave esté bien.
+- «falta CLAVE en el servidor» → problema del servidor: avisa al
+  almirante. Tus acciones se guardan.
+- «sin conexión, se reintentará» → sin Internet; se reenvían solas.
+
+Los totales y el ranking están en la web de CDSN, pestaña
+«Contribuciones»: https://ortemedder.github.io/cdsn-web/
+
+La clave es personal de tu grupo: no la publiques en canales
+abiertos de Discord ni en capturas.
+
+
+5. ACTUALIZACIONES AUTOMÁTICAS
+------------------------------
+Al abrir EDMC y cada 6 horas, el plugin mira si hay versión nueva.
+Si la hay, la descarga, comprueba que está bien y guarda copia de
+la anterior. En el panel saldrá:
+   «CDSN vX lista: reinicia EDMC para usarla»
+Cierra y abre EDMC y ya la tienes. Tus ajustes y tu clave no se
+tocan. Se puede apagar en Settings → CDSN.
+
+La versión que tienes se ve arriba en Settings → CDSN.
+
+
+6. PROBLEMAS FRECUENTES
+-----------------------
+- No sale el panel: comprueba que la ruta es plugins\CDSN\load.py
+  (no plugins\CDSN\CDSN\load.py) y reinicia EDMC.
+- No sale la pestaña CDSN en Settings: crea en la carpeta CDSN un
+  fichero de texto llamado clave.txt con la clave dentro (una sola
+  línea). Ojo: que Windows no lo guarde como clave.txt.txt.
+  Con ese fichero, compartir se activa solo.
+- Algo raro: pasa al almirante las líneas que contengan «CDSN»
+  del registro de EDMC (escribe %TEMP%\EDMarketConnector en la
+  barra del Explorador de Windows y abre
+  EDMarketConnector-debug.log).
+- Desinstalar: borra la carpeta CDSN de los plugins y reinicia
+  EDMC.
+
+--------------------------------------------------------------
+Creado por ortemedder@gmail.com (almirante ORTEM ED DER) con Claude.
+o7 Comandante. Por Caballeros de Sion.
