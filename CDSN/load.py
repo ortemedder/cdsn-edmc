@@ -31,7 +31,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # para importar cdsn_logica.py de esta misma carpeta
 import cdsn_logica as L
 
-VERSION = "0.2.6"
+VERSION = "0.2.7"
 NOMBRE = "CDSN"
 plugin_name = __name__.split(".")[0] if "." in __name__ else "CDSN"
 logger = logging.getLogger(f"{appname}.{plugin_name}")
@@ -60,7 +60,7 @@ PARAR = threading.Event()
 
 # ---------- v0.2.5: se actualiza solo desde GitHub (ortemedder/cdsn-edmc, rama main) ----------
 REPO = "https://raw.githubusercontent.com/ortemedder/cdsn-edmc/main/CDSN/"
-ACT_FICHEROS = ("load.py", "cdsn_logica.py", "LEEME.txt", "MANUAL.txt")
+ACT_FICHEROS = ("load.py", "cdsn_logica.py", "LEEME.txt", "MANUAL.txt")   # si se añade un .py nuevo, va aquí y en la versión ANTERIOR
 ACT_CADA = 6 * 3600
 AUTO = {"on": True, "ult": 0}
 
@@ -148,6 +148,9 @@ def trabajador():
             return
         if time.time() - AUTO["ult"] > ACT_CADA:
             actualizar(s)
+        if orden == "flota":
+            flota_envia(s)
+            continue
         if orden == "enviar" or (orden is None and PEND):
             enviar(s)
             continue
@@ -237,6 +240,144 @@ def comparte(cmdr, tipo, sistema, estacion, valor=0, inf=0, detalle="", entry=No
         Q.put("enviar")
 
 
+# ---------- v0.2.7: flota (opcional y aparte de «compartir acciones»; solo la ve el Almirantazgo) ----------
+NAVES = {
+    "sidewinder": "Sidewinder", "eagle": "Eagle", "hauler": "Hauler", "adder": "Adder", "empire_eagle": "Imperial Eagle",
+    "viper": "Viper Mk III", "cobramkiii": "Cobra Mk III", "viper_mkiv": "Viper Mk IV", "diamondback": "Diamondback Scout",
+    "cobramkiv": "Cobra Mk IV", "cobramkv": "Cobra Mk V", "type6": "Type-6 Transporter", "dolphin": "Dolphin",
+    "diamondbackxl": "Diamondback Explorer", "empire_courier": "Imperial Courier", "independant_trader": "Keelback",
+    "asp_scout": "Asp Scout", "vulture": "Vulture", "asp": "Asp Explorer", "federation_dropship": "Federal Dropship",
+    "type7": "Type-7 Transporter", "typex": "Alliance Chieftain", "federation_dropship_mkii": "Federal Assault Ship",
+    "empire_trader": "Imperial Clipper", "typex_2": "Alliance Crusader", "typex_3": "Alliance Challenger",
+    "federation_gunship": "Federal Gunship", "krait_light": "Krait Phantom", "krait_mkii": "Krait Mk II",
+    "orca": "Orca", "ferdelance": "Fer-de-Lance", "mamba": "Mamba", "python": "Python", "python_nx": "Python Mk II",
+    "type9": "Type-9 Heavy", "belugaliner": "Beluga Liner", "type9_military": "Type-10 Defender",
+    "anaconda": "Anaconda", "federation_corvette": "Federal Corvette", "cutter": "Imperial Cutter",
+    "type8": "Type-8 Transporter", "mandalay": "Mandalay", "corsair": "Corsair", "panthermkii": "Panther Clipper Mk II",
+    "explorer_nx": "Caspian Explorer", "smallcombat01_nx": "Kestrel Mk II", "type11": "Type-11 Prospector",
+    "lakonminer": "Type-11 Prospector",
+}
+ROL_ICO = {"carga": "📦", "minería": "⛏", "combate": "⚔", "exploración": "🔭", "pasajeros": "🧳", "multiusos": "🔧"}
+FLOTA = {"naves": {}, "cmdr": "", "huella": "", "enviada": 0, "fuente": ""}
+NO_ARMA = ("heatsink", "shieldbooster", "chafflauncher", "plasmapointdefence", "cloudscanner", "crimescanner",
+           "cargoscanner", "xenoscanner", "electroniccountermeasure", "mrascanner", "mining", "minelauncher")
+
+
+def flota_on():
+    return bool(config.get_bool("cdsn_flota", default=False)) and bool(clave())
+
+
+def roles():
+    try:
+        return json.loads(config.get_str("cdsn_roles", default="") or "{}")
+    except Exception:
+        return {}
+
+
+def rol_de(lo):
+    """Rol de una nave por su equipamiento (evento Loadout del diario)."""
+    it = [str(m.get("Item") or "").lower() for m in lo.get("Modules") or []]
+    armas = sum(1 for x in it if x.startswith("hpt_") and not any(n in x for n in NO_ARMA))
+    mina = any("mining" in x or "minelauncher" in x for x in it) and any("refinery" in x for x in it)
+    carga = int(lo.get("CargoCapacity") or 0)
+    if mina:
+        return "minería"
+    if any("passengercabin" in x for x in it):
+        return "pasajeros"
+    if armas >= 3 and carga < 64:
+        return "combate"
+    if carga >= 100:
+        return "carga"
+    if any("fuelscoop" in x for x in it) and any("detailedsurfacescanner" in x for x in it) and armas <= 1:
+        return "exploración"
+    return "multiusos"
+
+
+def flota_loadout(entry):
+    sid = str(entry.get("ShipID"))
+    R = roles()
+    R[sid] = {"rol": rol_de(entry), "carga": int(entry.get("CargoCapacity") or 0),
+              "salto": round(float(entry.get("MaxJumpRange") or 0), 1)}
+    config.set("cdsn_roles", json.dumps(R))
+    n = FLOTA["naves"].setdefault(sid, {"id": sid})
+    n.update(tipo=NAVES.get(str(entry.get("Ship") or "").lower(), entry.get("Ship") or "?"),
+             nombre=entry.get("ShipName") or n.get("nombre") or "", sistema=E.get("sys") or n.get("sistema") or "",
+             estacion=E.get("station") or "", actual=True)
+    for x in FLOTA["naves"].values():
+        if x is not n:
+            x["actual"] = False
+    flota_pide()
+
+
+def flota_stored(entry):
+    """Evento StoredShips (al abrir el astillero): las naves guardadas, aquí y en otros sitios."""
+    act = {k: v for k, v in FLOTA["naves"].items() if v.get("actual")}
+    N = dict(act)
+    for x in entry.get("ShipsHere") or []:
+        sid = str(x.get("ShipID"))
+        N[sid] = {"id": sid, "tipo": NAVES.get(str(x.get("ShipType") or "").lower(), x.get("ShipType") or "?"),
+                  "nombre": x.get("Name") or "", "sistema": entry.get("StarSystem") or "", "estacion": entry.get("StationName") or "",
+                  "valor": int(x.get("Value") or 0)}
+    for x in entry.get("ShipsRemote") or []:
+        sid = str(x.get("ShipID"))
+        N[sid] = {"id": sid, "tipo": NAVES.get(str(x.get("ShipType") or "").lower(), x.get("ShipType") or "?"),
+                  "nombre": x.get("Name") or "", "sistema": x.get("StarSystem") or ("en tránsito" if x.get("InTransit") else ""),
+                  "estacion": "", "valor": int(x.get("Value") or 0)}
+    FLOTA["naves"], FLOTA["fuente"] = N, "astillero"
+    flota_pide()
+
+
+def cmdr_data(data, is_beta):
+    """Datos de Frontier (CAPI) que EDMC descarga al atracar: la flota completa."""
+    if is_beta or not config.get_bool("cdsn_flota", default=False):
+        return None
+    try:
+        sh = data.get("ships") or {}
+        sh = sh.values() if isinstance(sh, dict) else sh
+        cur = str((data.get("ship") or {}).get("id"))
+        N = {}
+        for x in sh:
+            sid = str(x.get("id"))
+            N[sid] = {"id": sid, "tipo": NAVES.get(str(x.get("name") or "").lower(), x.get("name") or "?"),
+                      "nombre": x.get("shipName") or (FLOTA["naves"].get(sid) or {}).get("nombre", ""), "sistema": (x.get("starsystem") or {}).get("name") or "",
+                      "estacion": (x.get("station") or {}).get("name") or "",
+                      "valor": int(((x.get("value") or {}).get("total")) or 0), "actual": sid == cur}
+        if N:
+            FLOTA["naves"], FLOTA["fuente"] = N, "frontier"
+            FLOTA["cmdr"] = (data.get("commander") or {}).get("name") or FLOTA["cmdr"]
+            flota_pide()
+    except Exception:
+        logger.exception("CDSN: no se pudo leer la flota de los datos de Frontier")
+    return None
+
+
+def flota_pide():
+    if flota_on() and FLOTA["naves"] and FLOTA["cmdr"]:
+        Q.put("flota")
+
+
+def flota_envia(s):
+    if not flota_on() or not FLOTA["naves"] or not FLOTA["cmdr"]:
+        return
+    R = roles()
+    naves = []
+    for sid, n in sorted(FLOTA["naves"].items()):
+        r = R.get(sid) or {}
+        naves.append({"id": sid, "tipo": n.get("tipo", "?"), "nombre": n.get("nombre", ""), "sistema": n.get("sistema", ""),
+                      "estacion": n.get("estacion", ""), "valor": int(n.get("valor") or 0), "actual": bool(n.get("actual")),
+                      "rol": r.get("rol", ""), "carga": int(r.get("carga") or 0), "salto": float(r.get("salto") or 0)})
+    h = json.dumps(naves, sort_keys=True)
+    if h == FLOTA["huella"] and time.time() - FLOTA["enviada"] < 86400:
+        return
+    try:
+        r = s.post(SERVIDOR + "/flota", json={"cmdr": FLOTA["cmdr"], "naves": naves}, headers={"X-CDSN-Clave": clave()}, timeout=20)
+        r.raise_for_status()
+        FLOTA["huella"], FLOTA["enviada"] = h, time.time()
+        logger.info(f"CDSN: flota enviada ({len(naves)} naves)")
+    except Exception as e:
+        logger.warning(f"CDSN: no se pudo enviar la flota: {e}")
+
+
 def avisa():
     """Pide al hilo de la ventana que repinte (nunca se toca Tk desde otro hilo)."""
     w = UI.get("frame")
@@ -321,6 +462,17 @@ def journal_entry(cmdr, is_beta, system, station, entry, state):
         cambia = True
     elif ev in ("Cargo", "MarketSell", "MiningRefined", "EjectCargo", "CollectCargo"):
         cambia = True
+    # v0.2.7: flota (solo si el CMDR lo ha activado)
+    if cmdr:
+        FLOTA["cmdr"] = cmdr
+    if config.get_bool("cdsn_flota", default=False):
+        try:
+            if ev == "Loadout":
+                flota_loadout(entry)
+            elif ev == "StoredShips":
+                flota_stored(entry)
+        except Exception:
+            logger.exception("CDSN: error al leer la flota")
     # v0.2: acciones a favor de CDSN (solo si el CMDR comparte)
     try:
         registra(cmdr, system, station, entry)
@@ -383,6 +535,7 @@ def _prefs(parent):
     VAR["comp"] = tk.BooleanVar(value=bool(config.get_bool("cdsn_compartir", default=False)))
     VAR["clave"] = tk.StringVar(value=(config.get_str("cdsn_clave", default="") or ""))
     VAR["auto"] = tk.BooleanVar(value=bool(config.get_bool("cdsn_auto", default=True)))
+    VAR["flota"] = tk.BooleanVar(value=bool(config.get_bool("cdsn_flota", default=False)))
     r = 0
     for w in (nb.Label(f, text=f"CDSN · Caballeros de Sion · v{VERSION}"),
               nb.Checkbutton(f, text="Mostrar el panel de CDSN", variable=VAR["activo"]),
@@ -393,7 +546,11 @@ def _prefs(parent):
                              variable=VAR["comp"]),
               nb.Label(f, text="Clave de escuadrón (te la da el almirante):"),
               _Entrada(f, textvariable=VAR["clave"], width=32),
-              nb.Label(f, text="Solo se envía lo que haces A FAVOR DE CDSN y tu nombre de CMDR; nunca dónde estás ni nada más.")):
+              nb.Label(f, text="Solo se envía lo que haces A FAVOR DE CDSN y tu nombre de CMDR; nunca dónde estás ni nada más."),
+              nb.Checkbutton(f, text="Compartir mi flota con el Almirantazgo (naves, rol, capacidad y dónde está cada una, también la que llevas)",
+                             variable=VAR["flota"]),
+              nb.Label(f, text="Sirve para planificar operaciones. Solo la ven el almirante y el estado mayor, no la web pública.\n"
+                               "Usa la misma clave. Se actualiza al atracar, al abrir el astillero y al cambiar de nave.")):
         w.grid(row=r, column=0, sticky="w", padx=10, pady=3)
         r += 1
     return f
@@ -405,6 +562,10 @@ def prefs_changed(cmdr, is_beta):
     if "auto" in VAR:
         AUTO["on"] = bool(VAR["auto"].get())
         config.set("cdsn_auto", AUTO["on"])
+    if "flota" in VAR:
+        config.set("cdsn_flota", bool(VAR["flota"].get()))
+        if VAR["flota"].get():
+            flota_pide()
     if "comp" in VAR:
         config.set("cdsn_compartir", bool(VAR["comp"].get()))
         config.set("cdsn_clave", VAR["clave"].get().strip())
