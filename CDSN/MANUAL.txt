@@ -109,6 +109,26 @@ La clave es personal de tu grupo: no la publiques en canales
 abiertos de Discord ni en capturas.
 
 
+4b. COMPARTIR TU FLOTA (opcional, aparte)
+-----------------------------------------
+Otra casilla en Settings → CDSN: «Compartir mi flota con el
+Almirantazgo». Viene DESACTIVADA y usa la misma clave.
+
+Qué se envía: el modelo y nombre de cada nave, su rol (carga,
+minería, combate, exploración, pasajeros o multiusos, según su
+equipamiento), la capacidad de carga, el salto y dónde está
+guardada cada una (también en cuál vas).
+
+Para qué: planificar operaciones (quién puede mover carga, minar
+o combatir, y qué naves hay cerca de un sistema en apuros).
+Solo la ven el almirante y el estado mayor; NO sale en la web.
+
+Se actualiza al atracar (datos de Frontier que descarga EDMC),
+al abrir el astillero y al cambiar de nave. El rol de cada nave
+se conoce cuando la usas al menos una vez con el plugin puesto.
+Si quitas la casilla, deja de enviarse.
+
+
 5. ACTUALIZACIONES AUTOMÁTICAS
 ------------------------------
 Al abrir EDMC y cada 6 horas, el plugin mira si hay versión nueva.
