@@ -69,6 +69,19 @@ Los datos se descargan cada 10 minutos de los datos públicos de
 CDSN. El panel se puede ocultar en Settings → CDSN.
 
 
+3b. MIS NAVES
+-------------
+Botón «➤ Mis naves» del panel: abre una ventana con todas tus naves,
+dónde está guardada cada una y a qué distancia de donde estás,
+ordenadas de la más cercana a la más lejana. ★ = la nave en la que
+vas. También su rol (carga, minería, combate…), carga y salto.
+
+Todo se queda en tu ordenador (no hace falta compartir nada).
+La lista se completa al atracar y al abrir el astillero; el rol de
+cada nave, al usarla una vez con el plugin puesto. Si una nave está
+en un sistema que no conoces, la distancia se pide a EDSM.
+
+
 4. COMPARTIR LO QUE HACES POR CDSN (opcional)
 ---------------------------------------------
 Viene DESACTIVADO. Para activarlo:
