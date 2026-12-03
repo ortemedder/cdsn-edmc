@@ -102,6 +102,11 @@ sistema y la estación donde la hiciste, los créditos, la
 influencia y un detalle corto (el nombre de la misión o la
 mercancía). Se envía en menos de un minuto.
 
+Si tienes la clave puesta, el plugin avisa también una vez al día de
+que está instalado (tu nombre de CMDR, la versión y qué casillas
+tienes marcadas), para que el almirante sepa quién lo usa y si
+alguien se ha quedado en una versión vieja.
+
 Qué NO se envía nunca: por dónde vuelas, tu nave, tu bodega, lo
 que hagas para otras facciones ni nada más de tu partida.
 

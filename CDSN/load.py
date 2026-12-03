@@ -32,7 +32,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # para importar cdsn_logica.py de esta misma carpeta
 import cdsn_logica as L
 
-VERSION = "0.2.8"
+VERSION = "0.2.9"
 NOMBRE = "CDSN"
 plugin_name = __name__.split(".")[0] if "." in __name__ else "CDSN"
 logger = logging.getLogger(f"{appname}.{plugin_name}")
@@ -152,6 +152,9 @@ def trabajador():
             actualizar(s)
         if orden == "flota":
             flota_envia(s)
+            continue
+        if orden == "hola":
+            hola(s)
             continue
         if orden == "coords":
             pos_edsm(s)
@@ -548,6 +551,28 @@ def ventana_pinta():
         Q.put("coords")
 
 
+
+# ---------- v0.2.9: «estoy instalado» (una vez al arrancar y cada 24 h; solo con clave puesta) ----------
+HOLA = {"t": 0}
+
+
+def hola_pide():
+    if clave() and FLOTA.get("cmdr") and time.time() - HOLA["t"] > 86400:
+        HOLA["t"] = time.time()
+        Q.put("hola")
+
+
+def hola(s):
+    try:
+        r = s.post(SERVIDOR + "/hola", json={"cmdr": FLOTA["cmdr"], "version": VERSION, "compartir": compartiendo(),
+                                             "flota": bool(config.get_bool("cdsn_flota", default=False))},
+                   headers={"X-CDSN-Clave": clave()}, timeout=20)
+        logger.info(f"CDSN: aviso de instalación ({r.status_code})")
+    except Exception as e:
+        HOLA["t"] = 0      # se reintenta en el siguiente evento
+        logger.debug(f"CDSN: no se pudo avisar de la instalación: {e}")
+
+
 def avisa():
     """Pide al hilo de la ventana que repinte (nunca se toca Tk desde otro hilo)."""
     w = UI.get("frame")
@@ -642,6 +667,7 @@ def journal_entry(cmdr, is_beta, system, station, entry, state):
     # v0.2.7: flota (solo si el CMDR lo ha activado)
     if cmdr:
         FLOTA["cmdr"] = cmdr
+        hola_pide()
     try:   # v0.2.8: la flota se recoge siempre (para «Mis naves»); solo se ENVÍA si el CMDR lo ha activado
         if ev in ("FSDJump", "Location", "CarrierJump") and entry.get("StarPos"):
             pos_guarda(entry.get("StarSystem") or system, entry["StarPos"])
@@ -742,6 +768,7 @@ def prefs_changed(cmdr, is_beta):
     if "auto" in VAR:
         AUTO["on"] = bool(VAR["auto"].get())
         config.set("cdsn_auto", AUTO["on"])
+    HOLA["t"] = 0   # v0.2.9: al cambiar ajustes, se vuelve a avisar
     if "flota" in VAR:
         config.set("cdsn_flota", bool(VAR["flota"].get()))
         if VAR["flota"].get():
