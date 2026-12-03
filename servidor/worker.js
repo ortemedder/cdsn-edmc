@@ -14,6 +14,7 @@ async function prepara(env) {
     env.DB.prepare("CREATE INDEX IF NOT EXISTS i_cmdr ON acciones(cmdr)"),
   ]);
   try { await env.DB.prepare("ALTER TABLE acciones ADD COLUMN grupo TEXT").run(); } catch (e) { /* ya existe */ }
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS instalados (cmdr TEXT PRIMARY KEY, version TEXT, grupo TEXT, compartir INTEGER DEFAULT 0, flota INTEGER DEFAULT 0, t INTEGER NOT NULL, primero INTEGER)").run();
   // flota de cada CMDR (opcional en el plugin; solo la leen almirante y estado mayor)
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS flota (cmdr TEXT NOT NULL, id TEXT NOT NULL, tipo TEXT, nombre TEXT, sistema TEXT, estacion TEXT, valor INTEGER DEFAULT 0, actual INTEGER DEFAULT 0, rol TEXT, carga INTEGER DEFAULT 0, salto REAL DEFAULT 0, t INTEGER NOT NULL, grupo TEXT, PRIMARY KEY (cmdr, id))").run();
   LISTA = true;
@@ -121,6 +122,23 @@ async function flotaRecibe(req, env, o) {
   await env.DB.batch(st);
   return json({ok: true, naves: N.length}, 200, o);
 }
+// ---------- quién tiene el plugin instalado (con clave) ----------
+async function holaRecibe(req, env, o) {
+  const grupo = grupoDe(env, String(req.headers.get("X-CDSN-Clave") || "").trim());
+  if (!grupo) return json({error: "clave incorrecta"}, 401, o);
+  let b; try { b = await req.json(); } catch (e) { return json({error: "json inválido"}, 400, o); }
+  const cmdr = String((b && b.cmdr) || "").slice(0, 40).trim(), t = Math.floor(Date.now() / 1000);
+  if (!cmdr) return json({error: "falta cmdr"}, 400, o);
+  await env.DB.prepare("INSERT INTO instalados (cmdr, version, grupo, compartir, flota, t, primero) VALUES (?,?,?,?,?,?,?) ON CONFLICT(cmdr) DO UPDATE SET version=excluded.version, grupo=excluded.grupo, compartir=excluded.compartir, flota=excluded.flota, t=excluded.t")
+    .bind(cmdr, String(b.version || "").slice(0, 12), grupo, b.compartir ? 1 : 0, b.flota ? 1 : 0, t, t).run();
+  return json({ok: true}, 200, o);
+}
+async function holaLee(req, env, o) {
+  const g = grupoDe(env, String(req.headers.get("X-CDSN-Clave") || "").trim());
+  if (g !== "almirante" && g !== "estado mayor") return json({error: "solo almirante y estado mayor"}, 401, o);
+  const r = await env.DB.prepare("SELECT cmdr, version, grupo, compartir, flota, t, primero FROM instalados ORDER BY t DESC").all();
+  return json({t: Math.floor(Date.now() / 1000), instalados: r.results || []}, 200, o, {"Cache-Control": "no-store"});
+}
 async function flotaLee(req, env, o) {
   const g = grupoDe(env, String(req.headers.get("X-CDSN-Clave") || "").trim());
   if (g !== "almirante" && g !== "estado mayor") return json({error: "solo almirante y estado mayor"}, 401, o);
@@ -133,9 +151,11 @@ export default {
     const u = new URL(req.url), o = req.headers.get("Origin") || "";
     if (req.method === "OPTIONS") return new Response(null, {headers: cors(o)});
     try {
-      if (u.pathname === "/accion" || u.pathname === "/resumen" || u.pathname === "/flota") await prepara(env);
+      if (u.pathname === "/accion" || u.pathname === "/resumen" || u.pathname === "/flota" || u.pathname === "/hola") await prepara(env);
       if (u.pathname === "/accion" && req.method === "POST") return await recibir(req, env, o);
       if (u.pathname === "/resumen" && req.method === "GET") return await resumen(env, o, ctx, req);
+      if (u.pathname === "/hola" && req.method === "POST") return await holaRecibe(req, env, o);
+      if (u.pathname === "/hola" && req.method === "GET") return await holaLee(req, env, o);
       if (u.pathname === "/flota" && req.method === "POST") return await flotaRecibe(req, env, o);
       if (u.pathname === "/flota" && req.method === "GET") return await flotaLee(req, env, o);
       if (u.pathname === "/visitas" && req.method === "GET") return await visitas(o, ctx, req);
