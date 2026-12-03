@@ -6,6 +6,7 @@ parte de la IA, hotspots), si la estación es nuestra (vender aquí sube la infl
 minas y el titular del último parte. Lee los datos públicos de GitHub (ortemedder/cdsn-datos); NO envía nada.
 """
 import json
+import math
 import re
 import logging
 import threading
@@ -31,20 +32,20 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # para importar cdsn_logica.py de esta misma carpeta
 import cdsn_logica as L
 
-VERSION = "0.2.7"
+VERSION = "0.2.8"
 NOMBRE = "CDSN"
 plugin_name = __name__.split(".")[0] if "." in __name__ else "CDSN"
 logger = logging.getLogger(f"{appname}.{plugin_name}")
 
 COLORES = {"ok": "#5adc78", "bad": "#ff5a46", "am": "#ffd228", "mu": "#9a8a6a"}
 # Tk en Windows no siempre dibuja los emojis de fuera del plano básico: se cambian por símbolos seguros
-SIMB = {"🛰": "✦", "📦": "▣", "🔴": "●", "🟠": "●", "🟢": "●", "🔥": "✹", "📡": "↺", "🛡": "◈", "⭐": "★", "📰": "", "🔝": "▲"}
+SIMB = {"🛰": "✦", "📦": "▣", "🔴": "●", "🟠": "●", "🟢": "●", "🔥": "✹", "📡": "↺", "🛡": "◈", "⭐": "★", "📰": "", "🔝": "▲", "🚀": "➤", "🔭": "◎", "🧳": "▤", "🔧": "✚"}
 
 
 def seguro(t):
     for a, b in SIMB.items():
         t = t.replace(a, b)
-    return t.strip()
+    return "".join(c for c in t if ord(c) < 0x10000).strip()   # v0.2.8: Tk no pinta bien los emoji fuera del plano básico
 CADA = 10 * 60          # descarga de datos cada 10 minutos
 SERVIDOR = "https://cdsn.ortemedder-de7.workers.dev"   # v0.2: servidor de contribuciones (Cloudflare)
 PEND = []               # v0.2: acciones pendientes de enviar
@@ -112,6 +113,7 @@ def actualizar(s):
 def plugin_start3(plugin_dir: str) -> str:
     global HILO
     AUTO["on"] = bool(config.get_bool("cdsn_auto", default=True))
+    pos_carga()   # v0.2.8
     HILO = threading.Thread(target=trabajador, name="CDSN-datos", daemon=True)
     HILO.start()
     Q.put("descargar")
@@ -150,6 +152,9 @@ def trabajador():
             actualizar(s)
         if orden == "flota":
             flota_envia(s)
+            continue
+        if orden == "coords":
+            pos_edsm(s)
             continue
         if orden == "enviar" or (orden is None and PEND):
             enviar(s)
@@ -329,7 +334,7 @@ def flota_stored(entry):
 
 def cmdr_data(data, is_beta):
     """Datos de Frontier (CAPI) que EDMC descarga al atracar: la flota completa."""
-    if is_beta or not config.get_bool("cdsn_flota", default=False):
+    if is_beta:
         return None
     try:
         sh = data.get("ships") or {}
@@ -352,8 +357,10 @@ def cmdr_data(data, is_beta):
 
 
 def flota_pide():
+    naves_guarda()
     if flota_on() and FLOTA["naves"] and FLOTA["cmdr"]:
         Q.put("flota")
+    avisa()
 
 
 def flota_envia(s):
@@ -365,7 +372,8 @@ def flota_envia(s):
         r = R.get(sid) or {}
         naves.append({"id": sid, "tipo": n.get("tipo", "?"), "nombre": n.get("nombre", ""), "sistema": n.get("sistema", ""),
                       "estacion": n.get("estacion", ""), "valor": int(n.get("valor") or 0), "actual": bool(n.get("actual")),
-                      "rol": r.get("rol", ""), "carga": int(r.get("carga") or 0), "salto": float(r.get("salto") or 0)})
+                      "rol": r.get("rol", ""), "carga": int(r.get("carga") or 0), "salto": float(r.get("salto") or 0),
+                      "pos": pos_de(n.get("sistema"))})
     h = json.dumps(naves, sort_keys=True)
     if h == FLOTA["huella"] and time.time() - FLOTA["enviada"] < 86400:
         return
@@ -376,6 +384,168 @@ def flota_envia(s):
         logger.info(f"CDSN: flota enviada ({len(naves)} naves)")
     except Exception as e:
         logger.warning(f"CDSN: no se pudo enviar la flota: {e}")
+
+
+
+# ---------- v0.2.8: «Mis naves»: dónde está cada nave y a qué distancia (todo en el ordenador del CMDR) ----------
+POS = {}          # {sistema en minúsculas: [x, y, z]}
+POS_PEND = set()  # sistemas sin coordenadas, para preguntar a EDSM
+VENT = {}
+
+
+def pos_carga():
+    try:
+        POS.update(json.loads(config.get_str("cdsn_pos", default="") or "{}"))
+    except Exception:
+        pass
+    try:
+        for n in json.loads(config.get_str("cdsn_naves", default="") or "[]"):
+            FLOTA["naves"].setdefault(str(n.get("id")), n)
+    except Exception:
+        pass
+
+
+def pos_guarda(sistema, p):
+    if not sistema or not p:
+        return
+    POS[sistema.lower()] = [round(float(x), 3) for x in p][:3]
+    if len(POS) > 3000:
+        for k in list(POS)[:500]:
+            POS.pop(k, None)
+    config.set("cdsn_pos", json.dumps(POS))
+
+
+def pos_de(sistema):
+    if not sistema:
+        return None
+    p = POS.get(sistema.lower())
+    if p:
+        return p
+    for n, x in ((D.get("F") or {}).get("sistemas") or {}).items():   # los sistemas de CDSN traen sus coordenadas
+        if n.lower() == sistema.lower() and x.get("pos"):
+            return x["pos"]
+    if sistema != "en tránsito":
+        POS_PEND.add(sistema)
+    return None
+
+
+def pos_edsm(s):
+    """Coordenadas que faltan, preguntando a EDSM (de una en una, sin prisa)."""
+    for n in list(POS_PEND)[:5]:
+        POS_PEND.discard(n)
+        try:
+            r = s.get("https://www.edsm.net/api-v1/system", params={"systemName": n, "showCoordinates": 1}, timeout=15)
+            c = (r.json() or {}).get("coords") if r.ok else None
+            if c:
+                pos_guarda(n, [c["x"], c["y"], c["z"]])
+        except Exception as e:
+            logger.debug(f"CDSN: EDSM sin coordenadas de {n}: {e}")
+    avisa()
+
+
+def naves_guarda():
+    try:
+        config.set("cdsn_naves", json.dumps(list(FLOTA["naves"].values())[:80]))
+    except Exception:
+        pass
+
+
+def flota_cambio(ev, e):
+    """Compras, ventas, cambios y traslados en el astillero."""
+    N = FLOTA["naves"]
+    if ev in ("ShipyardSell", "SellShipOnRebuy"):
+        N.pop(str(e.get("SellShipID") or e.get("SellShipId")), None)
+    elif ev == "ShipyardTransfer":
+        n = N.get(str(e.get("ShipID")))
+        if n:
+            n.update(sistema=E.get("sys") or n.get("sistema"), estacion=E.get("station") or "")
+    elif ev == "ShipyardSwap":
+        v = N.get(str(e.get("StoreShipID")))
+        if v:
+            v.update(sistema=E.get("sys") or v.get("sistema"), estacion=E.get("station") or "", actual=False)
+    elif ev == "ShipyardBuy" and e.get("SellShipID"):
+        N.pop(str(e.get("SellShipID")), None)
+    flota_pide()
+
+
+def dist(sistema):
+    a, b = E.get("pos"), pos_de(sistema)
+    if not a or not b:
+        return None
+    return math.dist(a, b)
+
+
+def ventana():
+    """Abre (o trae delante) la ventana «Mis naves»."""
+    w = VENT.get("w")
+    if w is not None:
+        try:
+            w.deiconify()
+            w.lift()
+            ventana_pinta()
+            return
+        except Exception:
+            VENT.clear()
+    w = tk.Toplevel(UI["frame"])
+    w.title("CDSN · Mis naves")
+    w.configure(bg="#0a0a0a")
+    w.geometry("640x300")
+    st = ttk.Style(w)
+    st.configure("CDSN.Treeview", background="#0a0a0a", fieldbackground="#0a0a0a", foreground="#ff8c00", rowheight=20)
+    st.configure("CDSN.Treeview.Heading", background="#1a1206", foreground="#b06000")
+    st.map("CDSN.Treeview", background=[("selected", "#3a2a10")], foreground=[("selected", "#ffd228")])
+    VENT["tit"] = tk.Label(w, text="", anchor="w", bg="#0a0a0a", fg="#ff8c00", font=("TkDefaultFont", 9, "bold"))
+    VENT["tit"].pack(fill="x", padx=8, pady=(6, 2))
+    cols = ("nave", "rol", "carga", "salto", "donde", "dist")
+    t = ttk.Treeview(w, columns=cols, show="headings", style="CDSN.Treeview")
+    for c, txt, an, al in (("nave", "Nave", 190, "w"), ("rol", "Rol", 100, "w"), ("carga", "Carga", 60, "e"),
+                           ("salto", "Salto", 60, "e"), ("donde", "Dónde", 160, "w"), ("dist", "Distancia", 80, "e")):
+        t.heading(c, text=txt)
+        t.column(c, width=an, anchor=al, stretch=c in ("nave", "donde"))
+    t.tag_configure("aqui", foreground="#5adc78")
+    t.tag_configure("sin", foreground="#9a8a6a")
+    sb = ttk.Scrollbar(w, orient="vertical", command=t.yview)
+    t.configure(yscrollcommand=sb.set)
+    sb.pack(side="right", fill="y")
+    t.pack(fill="both", expand=True, padx=(8, 0), pady=(0, 4))
+    VENT["nota"] = tk.Label(w, text="", anchor="w", justify="left", bg="#0a0a0a", fg="#9a8a6a")
+    VENT["nota"].pack(fill="x", padx=8, pady=(0, 6))
+    VENT.update(w=w, t=t)
+    w.protocol("WM_DELETE_WINDOW", lambda: (w.destroy(), VENT.clear()))
+    ventana_pinta()
+
+
+def ventana_pinta():
+    t = VENT.get("t")
+    if t is None:
+        return
+    R, aqui = roles(), E.get("sys") or "?"
+    filas = []
+    for sid, n in FLOTA["naves"].items():
+        r = R.get(sid) or {}
+        d = 0.0 if n.get("actual") else dist(n.get("sistema"))
+        filas.append((d if d is not None else 1e9, sid, n, r, d))
+    filas.sort(key=lambda x: (x[0], x[2].get("tipo", "")))
+    t.delete(*t.get_children())
+    for _, sid, n, r, d in filas:
+        rol = r.get("rol") or ""
+        donde = n.get("sistema") or "?"
+        if n.get("estacion"):
+            donde += f" · {n['estacion']}"
+        tag = "aqui" if n.get("actual") or (d is not None and d < 0.01) else ("sin" if d is None else "")
+        t.insert("", "end", iid=sid, tags=(tag,), values=(
+            seguro(("★ " if n.get("actual") else "") + (n.get("tipo") or "?") + (f" «{n['nombre']}»" if n.get("nombre") else "")),
+            seguro((ROL_ICO.get(rol, "") + " " + rol).strip() if rol else "sin rol aún"),
+            f"{r['carga']} t" if r.get("carga") else "—",
+            f"{r['salto']:.1f} ly".replace(".", ",") if r.get("salto") else "—",
+            seguro(donde),
+            "aquí" if n.get("actual") or (d is not None and d < 0.01) else (f"{d:,.1f} ly".replace(",", "X").replace(".", ",").replace("X", ".") if d is not None else "—")))
+    VENT["tit"]["text"] = f"Estás en {aqui} · {len(filas)} nave{'s' if len(filas) != 1 else ''}"
+    VENT["nota"]["text"] = ("★ = la nave en la que vas. La lista se completa al atracar y al abrir el astillero; "
+                            "el rol, al usar cada nave con el plugin puesto." if filas else
+                            "Aún no hay naves: atraca en una estación (o abre el astillero) con EDMC abierto.")
+    if POS_PEND:
+        Q.put("coords")
 
 
 def avisa():
@@ -401,6 +571,8 @@ def plugin_app(parent: tk.Frame):
         UI["lin"].append(lb)
     UI["btn"] = tk.Button(f, text="La Crónica de Sion ↗", command=lambda: webbrowser.open(L.WEB), cursor="hand2")
     UI["btn"].grid(row=7, column=0, sticky="w", pady=(2, 0))
+    UI["btnN"] = tk.Button(f, text=seguro("🚀 Mis naves"), command=ventana, cursor="hand2")   # v0.2.8
+    UI["btnN"].grid(row=7, column=0, sticky="e", pady=(2, 0))
     f.bind_all("<<CDSNPinta>>", lambda e: pinta())
     theme.update(f)
     return f
@@ -413,6 +585,11 @@ def pinta():
             for lb in UI["lin"]:
                 lb["text"] = ""
         return
+    if VENT.get("t") is not None:
+        try:
+            ventana_pinta()
+        except Exception:
+            logger.exception("CDSN: error al pintar «Mis naves»")
     if not D.get("F"):
         return
     try:
@@ -465,14 +642,17 @@ def journal_entry(cmdr, is_beta, system, station, entry, state):
     # v0.2.7: flota (solo si el CMDR lo ha activado)
     if cmdr:
         FLOTA["cmdr"] = cmdr
-    if config.get_bool("cdsn_flota", default=False):
-        try:
-            if ev == "Loadout":
-                flota_loadout(entry)
-            elif ev == "StoredShips":
-                flota_stored(entry)
-        except Exception:
-            logger.exception("CDSN: error al leer la flota")
+    try:   # v0.2.8: la flota se recoge siempre (para «Mis naves»); solo se ENVÍA si el CMDR lo ha activado
+        if ev in ("FSDJump", "Location", "CarrierJump") and entry.get("StarPos"):
+            pos_guarda(entry.get("StarSystem") or system, entry["StarPos"])
+        if ev == "Loadout":
+            flota_loadout(entry)
+        elif ev == "StoredShips":
+            flota_stored(entry)
+        elif ev in ("ShipyardSwap", "ShipyardTransfer", "ShipyardSell", "SellShipOnRebuy", "ShipyardBuy"):
+            flota_cambio(ev, entry)
+    except Exception:
+        logger.exception("CDSN: error al leer la flota")
     # v0.2: acciones a favor de CDSN (solo si el CMDR comparte)
     try:
         registra(cmdr, system, station, entry)
