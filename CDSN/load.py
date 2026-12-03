@@ -32,7 +32,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # para importar cdsn_logica.py de esta misma carpeta
 import cdsn_logica as L
 
-VERSION = "0.2.9"
+VERSION = "0.2.10"
 NOMBRE = "CDSN"
 plugin_name = __name__.split(".")[0] if "." in __name__ else "CDSN"
 logger = logging.getLogger(f"{appname}.{plugin_name}")
@@ -114,6 +114,7 @@ def plugin_start3(plugin_dir: str) -> str:
     global HILO
     AUTO["on"] = bool(config.get_bool("cdsn_auto", default=True))
     pos_carga()   # v0.2.8
+    lo_carga()    # v0.2.10
     HILO = threading.Thread(target=trabajador, name="CDSN-datos", daemon=True)
     HILO.start()
     Q.put("descargar")
@@ -307,6 +308,7 @@ def flota_loadout(entry):
     R[sid] = {"rol": rol_de(entry), "carga": int(entry.get("CargoCapacity") or 0),
               "salto": round(float(entry.get("MaxJumpRange") or 0), 1)}
     config.set("cdsn_roles", json.dumps(R))
+    lo_guarda(sid, entry)   # v0.2.10: módulos de cada nave (para su ficha)
     n = FLOTA["naves"].setdefault(sid, {"id": sid})
     n.update(tipo=NAVES.get(str(entry.get("Ship") or "").lower(), entry.get("Ship") or "?"),
              nombre=entry.get("ShipName") or n.get("nombre") or "", sistema=E.get("sys") or n.get("sistema") or "",
@@ -507,6 +509,7 @@ def ventana():
         t.column(c, width=an, anchor=al, stretch=c in ("nave", "donde"))
     t.tag_configure("aqui", foreground="#5adc78")
     t.tag_configure("sin", foreground="#9a8a6a")
+    t.bind("<Double-1>", lambda e: ficha(t.identify_row(e.y)))   # v0.2.10: ficha con los módulos
     sb = ttk.Scrollbar(w, orient="vertical", command=t.yview)
     t.configure(yscrollcommand=sb.set)
     sb.pack(side="right", fill="y")
@@ -545,7 +548,7 @@ def ventana_pinta():
             "aquí" if n.get("actual") or (d is not None and d < 0.01) else (f"{d:,.1f} ly".replace(",", "X").replace(".", ",").replace("X", ".") if d is not None else "—")))
     VENT["tit"]["text"] = f"Estás en {aqui} · {len(filas)} nave{'s' if len(filas) != 1 else ''}"
     VENT["nota"]["text"] = ("★ = la nave en la que vas. La lista se completa al atracar y al abrir el astillero; "
-                            "el rol, al usar cada nave con el plugin puesto." if filas else
+                            "el rol, al usar cada nave con el plugin puesto. Doble clic en una nave: sus módulos." if filas else
                             "Aún no hay naves: atraca en una estación (o abre el astillero) con EDMC abierto.")
     if POS_PEND:
         Q.put("coords")
@@ -571,6 +574,242 @@ def hola(s):
     except Exception as e:
         HOLA["t"] = 0      # se reintenta en el siguiente evento
         logger.debug(f"CDSN: no se pudo avisar de la instalación: {e}")
+
+
+
+# ---------- v0.2.10: ficha de cada nave con sus módulos (doble clic en «Mis naves») ----------
+LO_FICH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "naves.json")
+LO = {}
+COSM = ("paintjob", "decal", "nameplate", "bobble", "voicepack", "weaponcustomisation", "enginecustomisation", "shipkit",
+        "planetapproachsuite", "codexscanner", "stellarbodydiscoveryscanner", "modularcargobaydoor", "string_lights",
+        "cockpit", "cargobaydoor", "buggybay_nameplate")
+NUCLEO = {"Armour": "Blindaje", "PowerPlant": "Planta de energía", "MainEngines": "Propulsores", "FrameShiftDrive": "Motor de salto",
+          "LifeSupport": "Soporte vital", "PowerDistributor": "Distribuidor", "Radar": "Sensores", "FuelTank": "Depósito"}
+MOD = {
+    "pulselaser": "Láser de pulsos", "burstlaser": "Láser de ráfaga", "beamlaser": "Láser de haz", "multicannon": "Multicañón",
+    "cannon": "Cañón", "slugshot": "Escopeta de fragmentación", "plasmaaccelerator": "Acelerador de plasma", "railgun": "Cañón de riel",
+    "dumbfiremissilerack": "Misiles sin guía", "basicmissilerack": "Misiles guiados", "minelauncher": "Lanzaminas",
+    "mininglaser": "Láser de minería", "mining_abrblstr": "Desintegrador abrasivo", "mining_seismchrgwarhd": "Lanzador de cargas sísmicas",
+    "mining_subsurfdispmisle": "Misil de desplazamiento subsuperficial", "advancedtorppylon": "Torpedos", "flakmortar": "Lanzador de metralla",
+    "flechettelauncher": "Lanzador de dardos", "atdumbfiremissile": "Misiles AX", "atmulticannon": "Multicañón AX", "guardian": "Arma guardiana",
+    "shieldbooster": "Potenciador de escudo", "heatsinklauncher": "Disipador de calor", "chafflauncher": "Señuelos (chaff)",
+    "plasmapointdefence": "Defensa antimisiles", "electroniccountermeasure": "Contramedidas electrónicas", "mrascanner": "Escáner de anillo",
+    "cloudscanner": "Escáner de estela", "crimescanner": "Escáner de delitos", "cargoscanner": "Escáner de carga", "xenoscanner": "Escáner xeno",
+    "cargorack": "Bodega", "shieldgenerator": "Generador de escudo", "fuelscoop": "Recolector de combustible", "refinery": "Refinería",
+    "dronecontrol_collection": "Drones de recogida", "dronecontrol_prospector": "Drones de prospección", "dronecontrol_repair": "Drones de reparación",
+    "dronecontrol_fueltransfer": "Drones de combustible", "dronecontrol_resourcesiphon": "Drones de extracción", "dronecontrol_decontamination": "Drones de descontaminación",
+    "dronecontrol_recon": "Drones de reconocimiento", "dronecontrol_unkvesselresearch": "Drones de investigación",
+    "detailedsurfacescanner": "Escáner de superficie", "dockingcomputer": "Ordenador de atraque", "supercruiseassist": "Asistente de supercrucero",
+    "fuelscoop": "Recolector de combustible", "hullreinforcement": "Refuerzo de casco", "modulereinforcement": "Refuerzo de módulos",
+    "fsdinterdictor": "Interdictor", "passengercabin": "Cabina de pasajeros", "buggybay": "Hangar de vehículos", "fighterbay": "Hangar de cazas",
+    "repairer": "Unidad de reparación", "guardianfsdbooster": "Impulsor de salto guardián", "guardianshieldreinforcement": "Refuerzo de escudo guardián",
+    "guardianhullreinforcement": "Refuerzo de casco guardián", "guardianmodulereinforcement": "Refuerzo de módulos guardián",
+    "shieldcellbank": "Celdas de escudo", "corrosionproofcargorack": "Bodega anticorrosión", "metaalloyhullreinforcement": "Refuerzo de metaaleación",
+    "multidronecontrol": "Controlador multidron",
+}
+TAM = {"tiny": 0, "small": 1, "medium": 2, "large": 3, "huge": 4}
+MONT = {"fixed": "fijo", "gimbal": "cardán", "turret": "torreta"}
+LETRA = {"1": "E", "2": "D", "3": "C", "4": "B", "5": "A"}
+RECETA = {"Efficient": "Eficiente", "LongRange": "Largo alcance", "ShortRange": "Corto alcance", "Overcharged": "Sobrecargado",
+          "HighCapacity": "Alta capacidad", "RapidFire": "Disparo rápido", "Sturdy": "Robusto", "LightWeight": "Ligero",
+          "Focused": "Enfocado", "DoubleShot": "Doble disparo", "Resistive": "Resistente", "HeavyDuty": "Reforzado", "Reinforced": "Reforzado",
+          "Thermic": "Térmico", "Kinetic": "Cinético", "Explosive": "Explosivo", "Armoured": "Blindado", "LowEmissions": "Bajas emisiones",
+          "Dirty": "Sucios", "Tuned": "Ajustados", "Clean": "Limpios", "EngineFocused": "Recarga de motores", "WeaponFocused": "Recarga de armas",
+          "SystemFocused": "Recarga de sistemas", "ChargeEnhanced": "Carga mejorada", "Shielded": "Protegido", "Expanded": "Ampliado",
+          "FastScan": "Escaneo rápido", "WideAngle": "Gran angular", "Ammo": "Munición", "FastCharge": "Carga rápida", "Kinetic_Resistant": "Resistencia cinética",
+          "Thermic_Resistant": "Resistencia térmica", "Explosive_Resistant": "Resistencia explosiva", "Blast_Resistant": "Resistencia explosiva",
+          "HeavyDutyPlus": "Muy reforzado", "Boosted": "Sobrecargada", "Hiccups": "Fiable"}
+
+
+def lo_carga():
+    try:
+        with open(LO_FICH, encoding="utf-8") as f:
+            LO.update(json.load(f))
+    except Exception:
+        pass
+
+
+def lo_guarda(sid, entry):
+    LO[str(sid)] = dict(entry)
+    try:
+        tmp = LO_FICH + ".nuevo"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(LO, f, ensure_ascii=False)
+        os.replace(tmp, LO_FICH)
+    except Exception as e:
+        logger.warning(f"CDSN: no se pudo guardar naves.json: {e}")
+
+
+def legible(c):
+    c = re.sub(r"([a-z])([A-Z])", r"\1 \2", c).replace("_", " ").strip()
+    return c[:1].upper() + c[1:].lower() if c else ""
+
+
+def nombre_mod(item):
+    it = str(item or "").lower()
+    m = re.match(r"hpt_(.+?)_(fixed|gimbal|turret)_(tiny|small|medium|large|huge)", it)
+    if m:
+        base = MOD.get(m.group(1)) or next((v for k, v in MOD.items() if m.group(1).startswith(k)), legible(m.group(1)))
+        return f"{base} {TAM[m.group(3)]} {MONT[m.group(2)]}"
+    m = re.match(r"(?:hpt|int)_(.+?)_size(\d+)_class(\d)", it)
+    if m:
+        k = m.group(1)
+        base = MOD.get(k) or next((v for kk, v in MOD.items() if k.startswith(kk)), legible(k))
+        return f"{base} {m.group(2)}{LETRA.get(m.group(3), '?')}"
+    k = re.sub(r"^(hpt|int)_", "", it)
+    return MOD.get(k) or next((v for kk, v in MOD.items() if k.startswith(kk)), legible(k))
+
+
+def ingenieria(m):
+    g = m.get("Engineering") or {}
+    if not g:
+        return ""
+    bp = str(g.get("BlueprintName") or "").split("_", 1)[-1]
+    rec = RECETA.get(bp) or RECETA.get(bp.split("_")[0]) or legible(bp)
+    exp = g.get("ExperimentalEffect_Localised") or ""
+    return f"G{g.get('Level', '?')} {rec}" + (f" · {exp}" if exp else "")
+
+
+def grupo_slot(slot, item):
+    sl, it = str(slot or ""), str(item or "").lower()
+    if any(c in it for c in COSM) or sl in ("ShipName0", "ShipName1", "ShipID0", "ShipID1", "PlanetaryApproachSuite", "CargoHatch",
+                                             "DataLinkScanner", "CodexScanner", "DiscoveryScanner", "ShipCockpit", "VesselVoice", "WeaponColour", "EngineColour"):
+        return None
+    if sl in NUCLEO:
+        return "nucleo"
+    if sl.startswith("TinyHardpoint"):
+        return "util"
+    if "Hardpoint" in sl:
+        return "armas"
+    return "int"
+
+
+def modulos(lo):
+    """{grupo: [(texto, ingeniería, veces)]} con los módulos iguales juntos."""
+    G = {"armas": [], "util": [], "nucleo": [], "int": []}
+    for m in lo.get("Modules") or []:
+        g = grupo_slot(m.get("Slot"), m.get("Item"))
+        if not g:
+            continue
+        txt = nombre_mod(m.get("Item"))
+        if g == "nucleo":
+            it = str(m.get("Item")).lower()
+            sc = re.search(r"size(\d+)_class(\d)", it)
+            if sc:
+                txt = f"{NUCLEO[m['Slot']]} {sc.group(1)}{LETRA.get(sc.group(2), '?')}"
+            elif m["Slot"] == "Armour":
+                gr = {"grade1": "ligero", "grade2": "reforzado", "grade3": "militar", "mirrored": "reflectante", "reactive": "reactivo"}
+                txt = "Blindaje " + next((v for k, v in gr.items() if k in it), "")
+            else:
+                txt = NUCLEO[m["Slot"]]
+            if "overcharge" in it:
+                txt += " SCO"
+            if "guardianpowerplant" in it or "guardianpowerdistributor" in it:
+                txt += " guardián"
+        if "cargorack" in str(m.get("Item")).lower():
+            sz = re.search(r"size(\d+)", str(m.get("Item")).lower())
+            txt += f" · {2 ** int(sz.group(1))} t" if sz else ""
+        G[g].append((txt, ingenieria(m)))
+    out = {}
+    for g, L in G.items():
+        c = {}
+        for x in L:
+            c[x] = c.get(x, 0) + 1
+        out[g] = [(t, e, k) for (t, e), k in c.items()]
+    return out
+
+
+def enlace(lo, web):
+    import base64, gzip, io
+    s = json.dumps(lo, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    b = io.BytesIO()
+    with gzip.GzipFile(fileobj=b, mode="w") as f:
+        f.write(s.encode("utf-8"))
+    d = base64.urlsafe_b64encode(b.getvalue()).decode().replace("=", "%3D")
+    return ("https://edsy.org/#/I=" if web == "edsy" else "https://coriolis.io/import?data=") + d
+
+
+def cr(x):
+    return f"{x / 1e6:,.1f} M Cr".replace(",", "X").replace(".", ",").replace("X", ".") if x >= 1e6 else f"{int(x):,} Cr".replace(",", ".")
+
+
+def ficha(sid):
+    if not sid:
+        return
+    n, lo, r = FLOTA["naves"].get(sid) or {}, LO.get(sid), roles().get(sid) or {}
+    w = tk.Toplevel(VENT.get("w") or UI["frame"])
+    w.title(seguro(f"CDSN · {n.get('tipo', '?')}" + (f" «{n['nombre']}»" if n.get("nombre") else "")))
+    w.configure(bg="#0a0a0a")
+    w.geometry("560x520")
+    tx = tk.Text(w, bg="#0a0a0a", fg="#ff8c00", insertbackground="#0a0a0a", relief="flat", wrap="word", font=("Consolas", 10),
+                 padx=10, pady=8, cursor="arrow")
+    sb = ttk.Scrollbar(w, orient="vertical", command=tx.yview)
+    tx.configure(yscrollcommand=sb.set)
+    sb.pack(side="right", fill="y")
+    tx.pack(fill="both", expand=True)
+    for tag, kw in (("h", {"foreground": "#ffd228", "font": ("Consolas", 12, "bold")}), ("mu", {"foreground": "#9a8a6a"}),
+                    ("ok", {"foreground": "#5adc78"}), ("bad", {"foreground": "#ff5a46"}), ("ing", {"foreground": "#66cbff"}),
+                    ("sec", {"foreground": "#b06000", "spacing1": 6}), ("btn", {"foreground": "#ffd228", "underline": True})):
+        tx.tag_configure(tag, **kw)
+    plegado = set()
+
+    def pon(t, *tags):
+        for a, b in SIMB.items():
+            t = t.replace(a, b)
+        tx.insert("end", "".join(c for c in t if ord(c) < 0x10000), tags)   # como seguro(), pero sin quitar los saltos de línea
+
+    def pinta_f():
+        tx.configure(state="normal")
+        tx.delete("1.0", "end")
+        pon(("★ " if n.get("actual") else "") + (n.get("tipo") or "?") + (f" «{n['nombre']}»" if n.get("nombre") else "") + "\n", "h")
+        d = 0.0 if n.get("actual") else dist(n.get("sistema"))
+        donde = (n.get("sistema") or "?") + (f" · {n['estacion']}" if n.get("estacion") else "")
+        pon(f"{(ROL_ICO.get(r.get('rol', ''), '') + ' ' + r['rol']).strip() if r.get('rol') else 'sin rol aún'} · en {donde} · "
+            f"{'aquí' if d is not None and d < 0.01 else (f'{d:.1f} ly'.replace('.', ',') if d is not None else 'distancia desconocida')}\n", "mu")
+        if not lo:
+            pon("\nSin módulos registrados aún: sube a esta nave una vez con EDMC y el plugin abiertos.\n", "mu")
+        else:
+            val = int(lo.get("HullValue") or 0) + int(lo.get("ModulesValue") or 0)
+            pon(f"Carga {int(lo.get('CargoCapacity') or 0)} t · Salto {float(lo.get('MaxJumpRange') or 0):.1f} ly".replace(".", ",", 1)
+                + (f" · Valor {cr(val)}" if val else "") + "\n")
+            rb, cs = int(lo.get("Rebuy") or 0), E.get("creditos")
+            if rb:
+                pon(f"Seguro: {cr(rb)}  ")
+                if cs is not None:
+                    pon("✓ puedes pagarlo\n" if cs >= rb else f"✗ no llegas: tienes {cr(cs)}\n", "ok" if cs >= rb else "bad")
+                else:
+                    pon("\n")
+            M = modulos(lo)
+            for g, tit in (("armas", "ARMAS"), ("util", "UTILIDADES"), ("nucleo", "NÚCLEO"), ("int", "INTERNOS")):
+                L = M.get(g) or []
+                if not L:
+                    continue
+                k = sum(x[2] for x in L)
+                tg = f"sec_{g}"
+                tx.tag_configure(tg)
+                tx.tag_bind(tg, "<Button-1>", lambda e, g=g: (plegado.symmetric_difference_update({g}), pinta_f()))
+                pon(f"\n{'▸' if g in plegado else '▾'} {tit} ({k})\n", "sec", tg)
+                if g in plegado:
+                    continue
+                for t, ing, veces in L:
+                    pon(f"  {str(veces) + ' × ' if veces > 1 else ''}{t}")
+                    pon(f"   ⚙ {ing}\n" if ing else "\n", "ing" if ing else "mu")
+            pon("\n")
+            for web, nom in (("edsy", "Abrir en EDSY ↗"), ("coriolis", "Abrir en Coriolis ↗")):
+                tg = f"w_{web}"
+                tx.tag_configure(tg)
+                tx.tag_bind(tg, "<Button-1>", lambda e, web=web: webbrowser.open(enlace(lo, web)))
+                pon(nom, "btn", tg)
+                pon("   ")
+        if n.get("sistema") and n.get("sistema") != "en tránsito":
+            tx.tag_configure("w_copia")
+            tx.tag_bind("w_copia", "<Button-1>", lambda e: (w.clipboard_clear(), w.clipboard_append(n["sistema"])))
+            pon("Copiar sistema", "btn", "w_copia")
+        if lo and lo.get("timestamp"):
+            pon(f"\n\nMódulos registrados el {lo['timestamp'][8:10]}/{lo['timestamp'][5:7]} a las {lo['timestamp'][11:16]} (UTC)\n", "mu")
+        tx.configure(state="disabled")
+
+    pinta_f()
 
 
 def avisa():
@@ -684,6 +923,8 @@ def journal_entry(cmdr, is_beta, system, station, entry, state):
         registra(cmdr, system, station, entry)
     except Exception:
         logger.exception("CDSN: error al registrar una acción")
+    if state and state.get("Credits") is not None:   # v0.2.10: para comparar con el seguro
+        E["creditos"] = state.get("Credits")
     if state and state.get("Cargo") is not None:
         E["cargo"] = dict(state.get("Cargo") or {})
     if cambia:

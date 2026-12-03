@@ -81,6 +81,12 @@ La lista se completa al atracar y al abrir el astillero; el rol de
 cada nave, al usarla una vez con el plugin puesto. Si una nave está
 en un sistema que no conoces, la distancia se pide a EDSM.
 
+Doble clic en una nave: su ficha con todos los módulos (armas,
+utilidades, núcleo e internos), la ingeniería de cada uno, el seguro
+(en rojo si no te llega el dinero) y botones para abrirla en EDSY o
+Coriolis. Los módulos se conocen al subir a esa nave con el plugin
+puesto; se guardan en naves.json dentro de la carpeta CDSN.
+
 
 4. COMPARTIR LO QUE HACES POR CDSN (opcional)
 ---------------------------------------------
