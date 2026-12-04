@@ -69,11 +69,12 @@ async function resumen(env, o, ctx, req) {
   const q = (sql, ...b) => env.DB.prepare(sql).bind(...b).all().then(r => r.results);
   const [cm7, cm30, sis7, ult, dias] = await Promise.all([
     q("SELECT cmdr, tipo, COUNT(*) n, SUM(valor) v, SUM(inf) inf FROM acciones WHERE t>=? GROUP BY cmdr, tipo", d7),
-    q("SELECT cmdr, COUNT(*) n, SUM(valor) v, SUM(inf) inf FROM acciones WHERE t>=? GROUP BY cmdr", d30),
-    q("SELECT sistema, COUNT(*) n, SUM(inf) inf, SUM(valor) v, COUNT(DISTINCT cmdr) c FROM acciones WHERE t>=? AND sistema<>'' GROUP BY sistema ORDER BY n DESC LIMIT 30", d7),
-    q("SELECT t, cmdr, tipo, sistema, valor, inf FROM acciones ORDER BY t DESC LIMIT 20"),
+    // las bajas en zona de conflicto (zc) van aparte: cada baja no es una acción y sus créditos ya cuentan al cobrar los bonos
+    q("SELECT cmdr, SUM(tipo<>'zc') n, SUM(CASE WHEN tipo<>'zc' THEN valor ELSE 0 END) v, SUM(inf) inf, SUM(tipo='zc') bajas FROM acciones WHERE t>=? GROUP BY cmdr", d30),
+    q("SELECT sistema, SUM(tipo<>'zc') n, SUM(inf) inf, SUM(CASE WHEN tipo<>'zc' THEN valor ELSE 0 END) v, COUNT(DISTINCT cmdr) c, SUM(tipo='zc') bajas FROM acciones WHERE t>=? AND sistema<>'' GROUP BY sistema ORDER BY n DESC, bajas DESC LIMIT 30", d7),
+    q("SELECT t, cmdr, tipo, sistema, valor, inf FROM acciones WHERE tipo<>'zc' ORDER BY t DESC LIMIT 20"),
     // por sistema y día (UTC), 14 días: para comparar lo que hacemos con lo que se mueve la influencia
-    q("SELECT sistema, date(t, 'unixepoch') dia, COUNT(*) n, SUM(inf) inf, COUNT(DISTINCT cmdr) c FROM acciones WHERE t>=? AND sistema<>'' GROUP BY sistema, dia ORDER BY dia", d14),
+    q("SELECT sistema, date(t, 'unixepoch') dia, SUM(tipo<>'zc') n, SUM(inf) inf, COUNT(DISTINCT cmdr) c, SUM(tipo='zc') bajas FROM acciones WHERE t>=? AND sistema<>'' GROUP BY sistema, dia ORDER BY dia", d14),
   ]);
   const d = {t: ahora, semana: cm7, mes: cm30, sistemas: sis7, ultimas: ult, dias};
   const r = json(d, 200, o, {"Cache-Control": "public, max-age=300"});
