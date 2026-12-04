@@ -96,9 +96,12 @@ EDMCOverlay), CDSN escribe avisos encima de Elite:
   bastión, la alerta (DEFENSA EN CURSO, DISPUTADO, DÍA DECISIVO,
   SISTEMA EN DERROTA…, igual que la web y el radar) y la tarea
   del parte. Lo grave parpadea.
-- En combate (a pie o en nave): bajas y créditos de la sesión,
-  cuántas son para CDSN y el marcador del conflicto. Si matas a
-  alguien de CDSN, aviso rojo: estás en el bando contrario.
+- En combate (a pie o en nave): bajas y créditos DE ESTA BATALLA
+  (mismo asentamiento; morir y reaparecer no la corta; empieza
+  otra al cambiar de sitio o tras 20 min sin bajas), el marcador
+  del conflicto y los BONOS SIN COBRAR (se guardan aunque cierres
+  EDMC; los de nave se pierden si te destruyen la nave). Si matas
+  a alguien de CDSN, aviso rojo: estás en el bando contrario.
 - Qué hacer hoy: una vez al día, al entrar al juego, los 3
   sistemas que más necesitan ayuda (primero lo que se puede
   perder hoy, luego los bastiones).

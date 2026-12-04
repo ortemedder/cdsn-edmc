@@ -116,6 +116,7 @@ def plugin_start3(plugin_dir: str) -> str:
     pos_carga()   # v0.2.8
     lo_carga()    # v0.2.10
     ovp_carga()   # v0.3.2
+    bon_carga()   # v0.3.4
     HILO = threading.Thread(target=trabajador, name="CDSN-datos", daemon=True)
     HILO.start()
     threading.Thread(target=ov_hilo, name="CDSN-overlay", daemon=True).start()   # v0.3
@@ -1031,7 +1032,13 @@ def sitio(clave, lineas):
     else:
         x = 40
     return max(0, min(1260, x + OVP["dx"])), max(0, min(940, y))
-COMB = {"sys": "", "c": [0, 0, 0, 0], "ult": 0}   # [bajas, cr, bajas CDSN, cr CDSN] del sistema (v0.3.4: uno solo, a pie y en nave)
+# v0.3.4: contador de la batalla [bajas, cr, bajas CDSN, cr CDSN]. Una batalla = mismo sistema y mismo asentamiento,
+# sin pasar 20 min sin bajas (morir y reaparecer no la corta).
+COMB = {"sys": "", "sitio": "", "c": [0, 0, 0, 0], "ult": 0}
+# v0.3.4: bonos sin cobrar, por facción: {facción: {"pie": [bajas, cr], "nave": [bajas, cr]}}. Se guardan en bonos.json.
+# A pie no se pierden al morir; en nave sí (al destruir la nave).
+BON_FICH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bonos.json")
+BON = {}
 HOY = {"dia": ""}
 
 
@@ -1143,10 +1150,86 @@ def ov_hoy_dia():
         ov_hoy()
 
 
+def bon_carga():
+    try:
+        with open(BON_FICH, encoding="utf-8") as f:
+            BON.update(json.load(f))
+    except Exception:
+        pass
+
+
+def bon_guarda():
+    try:
+        tmp = BON_FICH + ".nuevo"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(BON, f, ensure_ascii=False)
+        os.replace(tmp, BON_FICH)
+    except Exception as e:
+        logger.warning(f"CDSN: no se pudo guardar bonos.json: {e}")
+
+
+def bon_total():
+    """(bajas, cr, cr de CDSN) sin cobrar."""
+    n = cr = crc = 0
+    for f, x in BON.items():
+        for m in ("pie", "nave"):
+            b = x.get(m) or [0, 0]
+            n, cr = n + b[0], cr + b[1]
+            crc += b[1] if f == L.FAC else 0
+    return n, cr, crc
+
+
+def bon_suma(fac, a_pie, v):
+    b = BON.setdefault(fac or "?", {}).setdefault("pie" if a_pie else "nave", [0, 0])
+    b[0] += 1
+    b[1] += v
+    bon_guarda()
+
+
+def bon_cobra(fac, cant):
+    """Al cobrar bonos de una facción: se descuentan (primero los de a pie)."""
+    x = BON.get(fac or "?")
+    if not x:
+        return
+    for m in ("pie", "nave"):
+        b = x.get(m) or [0, 0]
+        if cant <= 0 or not b[1]:
+            continue
+        if cant >= b[1] * 0.99:
+            cant -= b[1]
+            x[m] = [0, 0]
+        else:
+            q = cant / b[1]
+            x[m] = [max(0, round(b[0] * (1 - q))), b[1] - cant]
+            cant = 0
+    if not any((x.get(m) or [0, 0])[1] for m in ("pie", "nave")):
+        BON.pop(fac or "?", None)
+    bon_guarda()
+
+
+def bon_evento(ev, entry, state):
+    if ev == "RedeemVoucher" and entry.get("Type") == "CombatBond":
+        if entry.get("Factions"):
+            for f in entry["Factions"]:
+                bon_cobra(f.get("Faction"), int(f.get("Amount") or 0))
+        else:
+            bon_cobra(entry.get("Faction"), int(entry.get("Amount") or 0))
+        n, cr, crc = bon_total()
+        ov_bloque("env", [(f"✓ Bonos cobrados · quedan {n} bajas · {L.mil(cr)} cr sin cobrar" if n else "✓ Bonos cobrados · no queda nada sin cobrar",
+                           "fa", 0, "normal")], ttl=8)
+    elif ev == "Died" and not (state or {}).get("OnFoot"):      # nave destruida: se pierden los bonos de nave
+        for f in list(BON):
+            BON[f]["nave"] = [0, 0]
+            if not (BON[f].get("pie") or [0, 0])[1]:
+                BON.pop(f)
+        bon_guarda()
+
+
 def ov_combate(entry, a_pie):
-    sys = E.get("sys") or ""
-    if sys != COMB["sys"] or time.time() - COMB["ult"] > 3600:   # v0.3.4: solo empieza de cero en otra zona o tras 1 h sin bajas
-        COMB.update(sys=sys, c=[0, 0, 0, 0])                    # (morir, reaparecer o recargar la partida no lo borra)
+    sys, sitio = E.get("sys") or "", E.get("asent") or ""
+    if (sys != COMB["sys"] or a_pie != COMB.get("pie") or (a_pie and sitio != COMB["sitio"])
+            or time.time() - COMB["ult"] > 20 * 60):
+        COMB.update(sys=sys, pie=a_pie, sitio=sitio if a_pie else "", c=[0, 0, 0, 0])      # batalla nueva
     COMB["ult"] = time.time()
     c = COMB["c"]
     v = int(entry.get("Reward") or 0)
@@ -1155,14 +1238,15 @@ def ov_combate(entry, a_pie):
     if entry.get("AwardingFaction") == L.FAC:
         c[2] += 1
         c[3] += v
+    bon_suma(entry.get("AwardingFaction"), a_pie, v)
     contra = entry.get("VictimFaction") == L.FAC
-    sys = E.get("sys") or ""
-    lin = [(f"⚔ {'COMBATE A PIE' if a_pie else 'ZONA DE CONFLICTO'} · {sys}", "", 0, "large"),
-           (f"Bajas: {c[0]} · {L.mil(c[1])} cr", "", 0, "normal"),
-           (f"Para CDSN: {c[2]} · {L.mil(c[3])} cr", "fa" if c[2] else "mu", 0, "normal")]
+    lin = [(f"⚔ {'BATALLA A PIE' if a_pie else 'ZONA DE CONFLICTO'} · {sys}" + (f" · {COMB['sitio']}" if COMB["sitio"] else ""), "", 0, "large"),
+           (f"Esta batalla: {c[0]} bajas · {L.mil(c[1])} cr" + (f" (CDSN {c[2]})" if c[2] != c[0] else ""), "", 0, "normal")]
     a = L.alerta_de(D.get("A"), sys)
     if a and a["tono"] in ("fa", "di", "gr", "pu"):
         lin.append((a["tit"] + (" · " + " · ".join(a["txt"].split(" · ")[1:3]) if a["txt"].count(" · ") >= 2 else ""), a["tono"], a["parp"], "normal"))
+    n, cr, crc = bon_total()
+    lin.append((f"Sin cobrar: {n} bajas · {L.mil(cr)} cr" + (f" (CDSN {L.mil(crc)})" if crc and crc != cr else ""), "av", 0, "normal"))
     if contra:
         lin.append(("⚠ ¡ESA BAJA ERA DE CDSN! Estás en el bando contrario", "gr", 1, "normal"))
     elif c[0] > c[2] and L.es_nuestro(((D.get("F") or {}).get("sistemas") or {}).get(sys)) and a:
@@ -1207,6 +1291,11 @@ def salto_aviso(destino, clase):
 def ov_evento(ev, entry, state):
     """Lo que el overlay hace con cada evento del diario."""
     combustible(ev, entry)
+    if ev == "ApproachSettlement":
+        E["asent"] = entry.get("Name_Localised") or entry.get("Name") or ""
+    bon_evento(ev, entry, state)
+    if ev == "FactionKillBond":          # cuenta aunque aún no se hayan descargado los datos
+        ov_combate(entry, bool((state or {}).get("OnFoot")))
     if ev in ("FSDTarget", "StartJump") and (ev == "FSDTarget" or entry.get("JumpType") == "Hyperspace"):
         destino = entry.get("Name") or entry.get("StarSystem") or ""
         lin = salto_aviso(destino, entry.get("StarClass"))
@@ -1228,8 +1317,6 @@ def ov_evento(ev, entry, state):
             ov_sistema(sys)
     elif ev == "Disembark" and L.alerta_de(D.get("A"), E.get("sys")):
         ov_sistema(E.get("sys"))
-    elif ev == "FactionKillBond":
-        ov_combate(entry, bool((state or {}).get("OnFoot")))
 
 
 def ov_prueba():
@@ -1243,8 +1330,8 @@ def ov_prueba():
         h = L.que_hacer_hoy(D, E.get("pos"), 1)
         sys = h[0]["sys"] if h else next(iter(((D.get("F") or {}).get("sistemas") or {})), "")
     ov_bloque("sis", L.aviso_sistema(D, sys) or [("CDSN · PRUEBA", "", 0, "large"), ("Sin datos aún", "mu", 0, "normal")], ttl=20, forzar=True)
-    ov_bloque("com", [("⚔ COMBATE A PIE · PRUEBA", "", 0, "large"), ("Bajas: 7 · 245.000 cr", "", 0, "normal"),
-                      ("Para CDSN: 7 · 245.000 cr", "fa", 0, "normal"), ("⚔ DEFENSA EN CURSO · 2-1", "fa", 1, "normal")], ttl=20, forzar=True)
+    ov_bloque("com", [("⚔ BATALLA A PIE · PRUEBA", "", 0, "large"), ("Esta batalla: 7 bajas · 245.000 cr", "", 0, "normal"),
+                      ("Sin cobrar: 23 bajas · 805.000 cr", "av", 0, "normal"), ("⚔ DEFENSA EN CURSO · 2-1", "fa", 1, "normal")], ttl=20, forzar=True)
     ov_hoy(forzar=True)
     ov_bloque("env", [("✓ CDSN · 3 acciones compartidas (prueba)", "fa", 0, "normal")], ttl=20, forzar=True)
     if VAR.get("ovest") is not None:
