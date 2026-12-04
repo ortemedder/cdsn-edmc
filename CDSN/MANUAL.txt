@@ -104,7 +104,9 @@ EDMCOverlay), CDSN escribe avisos encima de Elite:
   perder hoy, luego los bastiones).
 - «✓ acciones compartidas» cuando se envía lo que haces.
 Elite tiene que estar en «ventana sin bordes». Se apaga y se
-prueba en Settings → CDSN («Probar avisos en el juego»). Si
+prueba en Settings → CDSN («Probar avisos en el juego»).
+Ahí mismo eliges la esquina (arriba/abajo, izquierda/derecha)
+y lo mueves con números (+ derecha / abajo, − izquierda / arriba). Si
 no tienes el overlay instalado, el plugin funciona igual.
 
 
