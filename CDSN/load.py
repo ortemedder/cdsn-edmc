@@ -32,7 +32,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # para importar cdsn_logica.py de esta misma carpeta
 import cdsn_logica as L
 
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 NOMBRE = "CDSN"
 plugin_name = __name__.split(".")[0] if "." in __name__ else "CDSN"
 logger = logging.getLogger(f"{appname}.{plugin_name}")
@@ -115,6 +115,7 @@ def plugin_start3(plugin_dir: str) -> str:
     AUTO["on"] = bool(config.get_bool("cdsn_auto", default=True))
     pos_carga()   # v0.2.8
     lo_carga()    # v0.2.10
+    ovp_carga()   # v0.3.2
     HILO = threading.Thread(target=trabajador, name="CDSN-datos", daemon=True)
     HILO.start()
     threading.Thread(target=ov_hilo, name="CDSN-overlay", daemon=True).start()   # v0.3
@@ -994,6 +995,35 @@ OV = {"o": None, "prob": 0, "estado": "sin comprobar"}
 OVQ = Queue()
 # sitio de cada bloque en la pantalla del overlay (1280 x 960 virtual): x, y
 SITIO = {"sis": (40, 90), "com": (40, 280), "hoy": (40, 450), "env": (40, 900)}
+# v0.3.2: esquina elegida en Ajustes y ajuste fino (en puntos de la pantalla virtual del overlay, 1280 x 960)
+ESQUINAS = ("arriba izquierda", "arriba derecha", "abajo izquierda", "abajo derecha")
+ALTO = {"arriba": {"sis": 90, "com": 280, "hoy": 450, "env": 900}, "abajo": {"sis": 330, "com": 520, "hoy": 690, "env": 880}}
+OVP = {"esq": "arriba izquierda", "dx": 0, "dy": 0}
+
+
+def num(t):
+    try:
+        return max(-1200, min(1200, int(str(t).strip() or 0)))
+    except ValueError:
+        return 0
+
+
+def ovp_carga():
+    e = config.get_str("cdsn_ov_esq", default="") or ""
+    OVP.update(esq=e if e in ESQUINAS else ESQUINAS[0], dx=num(config.get_str("cdsn_ov_dx", default="0")),
+               dy=num(config.get_str("cdsn_ov_dy", default="0")))
+
+
+def sitio(clave, lineas):
+    """Dónde va cada bloque según la esquina elegida. A la derecha se calcula lo que ocupa el texto más largo."""
+    arr, der = OVP["esq"].split()
+    y = ALTO[arr][clave] + OVP["dy"]
+    if der == "derecha":
+        ancho = max((len(seguro(t)) * (12 if tam == "large" else 8.5) for t, _, _, tam in lineas), default=0)
+        x = 1240 - int(ancho)
+    else:
+        x = 40
+    return max(0, min(1260, x + OVP["dx"])), max(0, min(940, y))
 COMB = {"sys": "", "pie": [0, 0, 0, 0], "nave": [0, 0, 0, 0], "contra": 0}   # [bajas, cr, bajas CDSN, cr CDSN]
 HOY = {"dia": ""}
 
@@ -1052,7 +1082,7 @@ def ov_hilo():
     while not PARAR.is_set():
         try:
             clave, lineas, ttl = OVQ.get(timeout=0.5)
-            x, y = SITIO[clave]
+            x, y = sitio(clave, lineas)
             fin = time.time() + ttl
             for k in [k for k in vivos if k.startswith(f"cdsn_{clave}_")]:
                 vivos.pop(k)
@@ -1158,6 +1188,9 @@ def ov_evento(ev, entry, state):
 def ov_prueba():
     """Botón «Probar» de Ajustes: enseña los 4 avisos en el juego."""
     OV["prob"] = 0
+    if "esq" in VAR:          # v0.3.2: prueba con lo que hay puesto en la pestaña, aunque no se haya guardado
+        e = VAR["esq"].get()
+        OVP.update(esq=e if e in ESQUINAS else ESQUINAS[0], dx=num(VAR["dx"].get()), dy=num(VAR["dy"].get()))
     sys = E.get("sys") or ""
     if not L.aviso_sistema(D, sys):
         h = L.que_hacer_hoy(D, E.get("pos"), 1)
@@ -1217,6 +1250,21 @@ def _prefs(parent):
         r += 1
     VAR["ovest"] = nb.Label(f, text=f"Overlay: {OV['estado']}")
     VAR["ovest"].grid(row=r, column=0, sticky="w", padx=10, pady=3)
+    r += 1
+    # v0.3.2: sitio de los avisos
+    VAR["esq"] = tk.StringVar(value=OVP["esq"])
+    VAR["dx"] = tk.StringVar(value=str(OVP["dx"]))
+    VAR["dy"] = tk.StringVar(value=str(OVP["dy"]))
+    g = nb.Frame(f)
+    nb.Label(g, text="Sitio de los avisos:").grid(row=0, column=0, padx=(0, 6))
+    ttk.Combobox(g, textvariable=VAR["esq"], values=ESQUINAS, state="readonly", width=16).grid(row=0, column=1)
+    nb.Label(g, text="  mover → (+ derecha, − izquierda):").grid(row=0, column=2)
+    _Entrada(g, textvariable=VAR["dx"], width=6).grid(row=0, column=3)
+    nb.Label(g, text="  ↓ (+ abajo, − arriba):").grid(row=0, column=4)
+    _Entrada(g, textvariable=VAR["dy"], width=6).grid(row=0, column=5)
+    g.grid(row=r, column=0, sticky="w", padx=10, pady=3)
+    nb.Label(f, text="La pantalla del overlay mide 1280 × 960 puntos: prueba con 50 o 100 y pulsa «Probar» para verlo.").grid(
+        row=r + 1, column=0, sticky="w", padx=10, pady=(0, 3))
     return f
 
 
@@ -1229,6 +1277,11 @@ def prefs_changed(cmdr, is_beta):
     HOLA["t"] = 0   # v0.2.9: al cambiar ajustes, se vuelve a avisar
     if "ov" in VAR:
         config.set("cdsn_overlay", bool(VAR["ov"].get()))   # v0.3
+    if "esq" in VAR:                                        # v0.3.2
+        config.set("cdsn_ov_esq", VAR["esq"].get() if VAR["esq"].get() in ESQUINAS else ESQUINAS[0])
+        config.set("cdsn_ov_dx", str(num(VAR["dx"].get())))
+        config.set("cdsn_ov_dy", str(num(VAR["dy"].get())))
+        ovp_carga()
     if "flota" in VAR:
         config.set("cdsn_flota", bool(VAR["flota"].get()))
         if VAR["flota"].get():
