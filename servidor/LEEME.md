@@ -25,5 +25,6 @@ Cloudflare coge el código de este repositorio y lo vuelve a desplegar solo cada
 - `POST /accion` (cabecera `X-CDSN-Clave`): lista de acciones `{cmdr, tipo, t, sistema, estacion, valor, inf, detalle, huella}`.
   Tipos: `mision`, `comercio`, `mineria`, `recompensa`, `bonos`, `exploracion`, `zc`. Se ignoran repetidas (huella) y las de más de 30 días.
 - `GET /resumen`: totales por CMDR y tipo (7 días), por CMDR (30 días), por sistema (7 días) y las 20 últimas. Caché de 5 minutos.
+  Las bajas en zona de conflicto (`zc`) no cuentan como acciones ni suman créditos (ya cuentan al cobrar los bonos): salen aparte como `bajas`.
 
 Plan gratuito de Cloudflare: 100.000 peticiones al día y 5 GB de D1, muy por encima de lo que necesita el escuadrón.
