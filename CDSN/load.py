@@ -32,7 +32,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # para importar cdsn_logica.py de esta misma carpeta
 import cdsn_logica as L
 
-VERSION = "0.2.10"
+VERSION = "0.3.0"
 NOMBRE = "CDSN"
 plugin_name = __name__.split(".")[0] if "." in __name__ else "CDSN"
 logger = logging.getLogger(f"{appname}.{plugin_name}")
@@ -117,6 +117,7 @@ def plugin_start3(plugin_dir: str) -> str:
     lo_carga()    # v0.2.10
     HILO = threading.Thread(target=trabajador, name="CDSN-datos", daemon=True)
     HILO.start()
+    threading.Thread(target=ov_hilo, name="CDSN-overlay", daemon=True).start()   # v0.3
     Q.put("descargar")
     return NOMBRE
 
@@ -177,6 +178,8 @@ def trabajador():
         if nuevo:
             D.update(nuevo)
             avisa()
+            if E.get("sys"):
+                ov_hoy_dia()      # v0.3: si ya estás en el juego
 
 
 DIR = os.path.dirname(os.path.abspath(__file__))
@@ -224,6 +227,7 @@ def enviar(s):
         else:
             r.raise_for_status()
             E["envio"] = f"{len(lote)} acciones enviadas {time.strftime('%H:%M')}"
+            ov_compartido(len(lote))        # v0.3
     except Exception as e:
         logger.warning(f"CDSN: no se pudo enviar: {e}")
         with PL:
@@ -927,6 +931,10 @@ def journal_entry(cmdr, is_beta, system, station, entry, state):
         E["creditos"] = state.get("Credits")
     if state and state.get("Cargo") is not None:
         E["cargo"] = dict(state.get("Cargo") or {})
+    try:
+        ov_evento(ev, entry, state)    # v0.3: avisos dentro del juego
+    except Exception:
+        logger.exception("CDSN: error en el overlay")
     if cambia:
         pinta()
     return None
@@ -961,6 +969,190 @@ def registra(cmdr, system, station, entry):
         comparte(cmdr, "zc", system, station, entry.get("Reward") or 0, 0, "baja en zona de conflicto", entry)
 
 
+# ---------- v0.3: avisos dentro del juego (overlay). Necesita EDMCOverlay o EDMCModernOverlay instalado aparte ----------
+OVC = {"fa": "#5adc78", "di": "#ffd228", "gr": "#ff5a46", "pu": "#b478ff", "av": "#ff8c00", "": "#ff8c00", "mu": "#c8b890", "bl": "#ffffff"}
+OVD = {"fa": "#1e5a2a", "di": "#6a5810", "gr": "#6a2018", "pu": "#4a3070", "av": "#6a3a00", "": "#6a3a00", "mu": "#504838", "bl": "#606060"}   # color apagado al parpadear
+OV = {"o": None, "prob": 0, "estado": "sin comprobar"}
+OVQ = Queue()
+# sitio de cada bloque en la pantalla del overlay (1280 x 960 virtual): x, y
+SITIO = {"sis": (40, 90), "com": (40, 280), "hoy": (40, 450), "env": (40, 900)}
+COMB = {"sys": "", "pie": [0, 0, 0, 0], "nave": [0, 0, 0, 0], "contra": 0}   # [bajas, cr, bajas CDSN, cr CDSN]
+HOY = {"dia": ""}
+
+
+def ov_on():
+    return bool(config.get_bool("cdsn_overlay", default=True))
+
+
+def ov_cliente():
+    """Busca el plugin de overlay (EDMCOverlay o EDMCModernOverlay). Si no está, lo vuelve a mirar cada minuto."""
+    if OV["o"] is not None:
+        return OV["o"]
+    if time.time() - OV["prob"] < 60:
+        return None
+    OV["prob"] = time.time()
+    import importlib
+    plugins = os.path.dirname(DIR)
+    for c in sorted(os.listdir(plugins)) if os.path.isdir(plugins) else []:   # carpetas que traen edmcoverlay.py
+        for sub in (os.path.join(plugins, c), os.path.join(plugins, c, "EDMCOverlay")):
+            if os.path.isfile(os.path.join(sub, "edmcoverlay.py")) and sub not in sys.path:
+                sys.path.append(sub)
+    for nom in ("EDMCOverlay.edmcoverlay", "edmcoverlay", "EDMCModernOverlay.edmcoverlay"):
+        try:
+            m = importlib.import_module(nom)
+            if hasattr(m, "Overlay"):
+                OV["o"], OV["estado"] = m.Overlay(), "detectado ✓"
+                logger.info(f"CDSN: overlay encontrado ({nom})")
+                return OV["o"]
+        except Exception as e:
+            logger.debug(f"CDSN: sin overlay en {nom}: {e}")
+    OV["estado"] = "no encontrado (instala EDMCModernOverlay o EDMCOverlay)"
+    return None
+
+
+def ov_manda(i, txt, tono, x, y, ttl, tam, apagado=False):
+    o = ov_cliente()
+    if o is None:
+        return
+    try:
+        o.send_message(i, re.sub(r"(?<=\S) {2,}", " ", seguro(txt)), (OVD if apagado else OVC).get(tono, OVC[""]), x, y, ttl=ttl, size=tam)
+    except Exception as e:
+        logger.debug(f"CDSN: el overlay no responde: {e}")
+        OV["o"], OV["prob"] = None, 0          # se reconecta en el siguiente aviso
+
+
+def ov_bloque(clave, lineas, ttl=12, forzar=False):
+    """Pinta un bloque de líneas [(texto, tono, parpadea, tamaño)] en su sitio de la pantalla."""
+    if not lineas or not (ov_on() or forzar):
+        return
+    OVQ.put((clave, lineas, ttl))
+
+
+def ov_hilo():
+    """Manda los avisos al overlay (fuera del hilo de la ventana) y hace parpadear los graves."""
+    vivos, fase = {}, False
+    while not PARAR.is_set():
+        try:
+            clave, lineas, ttl = OVQ.get(timeout=0.5)
+            x, y = SITIO[clave]
+            fin = time.time() + ttl
+            for k in [k for k in vivos if k.startswith(f"cdsn_{clave}_")]:
+                vivos.pop(k)
+            for n in range(7):
+                i = f"cdsn_{clave}_{n}"
+                if n < len(lineas):
+                    t, tono, parp, tam = lineas[n]
+                    ov_manda(i, t, tono, x, y, ttl, tam)
+                    if parp:
+                        vivos[i] = (t, tono, x, y, tam, fin)
+                    y += 30 if tam == "large" else 22
+                else:
+                    ov_manda(i, "", "", x, y, 1, "normal")      # borra lo que quedara de antes
+            continue
+        except Empty:
+            pass
+        except Exception:
+            logger.exception("CDSN: error en el overlay")
+        fase, ahora = not fase, time.time()
+        for i, (t, tono, x, y, tam, fin) in list(vivos.items()):
+            if ahora >= fin:
+                vivos.pop(i)
+            else:
+                ov_manda(i, t, tono, x, y, max(1, int(fin - ahora) + 1), tam, apagado=fase)
+
+
+def ov_sistema(sys):
+    lin = L.aviso_sistema(D, sys)
+    if lin:
+        ov_bloque("sis", lin, ttl=20 if any(p for _, _, p, _ in lin) else 12)
+
+
+def ov_hoy(forzar=False):
+    h = L.que_hacer_hoy(D, E.get("pos"), 3)
+    lin = [("QUÉ HACER HOY POR CDSN", "", 0, "large")]
+    for n, x in enumerate(h, 1):
+        lin.append((f"{n}. {'◆ ' if x['niv'] == 1 else '◇ ' if x['niv'] else ''}{x['sys']} · {x['tit']}"
+                    + (f" · {L.c1(x['ly'])} ly" if x["ly"] is not None else ""), x["tono"], x["parp"], "normal"))
+        if x["txt"] and n == 1:
+            lin.append(("   " + L.corta(x["txt"], 80), "mu", 0, "normal"))
+    if not h:
+        lin.append(("Todo tranquilo: ningún sistema necesita ayuda urgente ✓", "fa", 0, "normal"))
+    ov_bloque("hoy", lin, ttl=25, forzar=forzar)
+
+
+def ov_hoy_dia():
+    """Una vez al día, al entrar al juego con los datos ya descargados."""
+    hoy = time.strftime("%Y-%m-%d", time.gmtime())
+    if D.get("F") and D.get("A") and HOY["dia"] != hoy:
+        HOY["dia"] = hoy
+        ov_hoy()
+
+
+def ov_combate(entry, a_pie):
+    m = "pie" if a_pie else "nave"
+    c = COMB[m]
+    v = int(entry.get("Reward") or 0)
+    c[0] += 1
+    c[1] += v
+    if entry.get("AwardingFaction") == L.FAC:
+        c[2] += 1
+        c[3] += v
+    contra = entry.get("VictimFaction") == L.FAC
+    sys = E.get("sys") or ""
+    lin = [(f"⚔ {'COMBATE A PIE' if a_pie else 'ZONA DE CONFLICTO'} · {sys}", "", 0, "large"),
+           (f"Bajas: {c[0]} · {L.mil(c[1])} cr", "", 0, "normal"),
+           (f"Para CDSN: {c[2]} · {L.mil(c[3])} cr", "fa" if c[2] else "mu", 0, "normal")]
+    a = L.alerta_de(D.get("A"), sys)
+    if a and a["tono"] in ("fa", "di", "gr", "pu"):
+        lin.append((a["tit"] + (" · " + " · ".join(a["txt"].split(" · ")[1:3]) if a["txt"].count(" · ") >= 2 else ""), a["tono"], a["parp"], "normal"))
+    if contra:
+        lin.append(("⚠ ¡ESA BAJA ERA DE CDSN! Estás en el bando contrario", "gr", 1, "normal"))
+    elif c[0] > c[2] and L.es_nuestro(((D.get("F") or {}).get("sistemas") or {}).get(sys)) and a:
+        lin.append(("Tus bonos no son de CDSN: elige el bando de Caballeros de Sion", "av", 0, "normal"))
+    ov_bloque("com", lin, ttl=30)
+
+
+def ov_compartido(n):
+    if compartiendo():
+        ov_bloque("env", [(f"✓ CDSN · {n} acci{'ón' if n == 1 else 'ones'} compartida{'s' if n != 1 else ''}", "fa", 0, "normal")], ttl=6)
+
+
+def ov_evento(ev, entry, state):
+    """Lo que el overlay hace con cada evento del diario."""
+    if not D.get("F"):
+        return
+    if ev in ("Location", "FSDJump", "CarrierJump"):
+        ov_hoy_dia()
+    if ev == "LoadGame":
+        COMB.update(sys="", pie=[0, 0, 0, 0], nave=[0, 0, 0, 0])
+    if ev in ("FSDJump", "CarrierJump", "Location"):
+        sys = entry.get("StarSystem") or ""
+        if sys != COMB["sys"]:
+            COMB.update(sys=sys, pie=[0, 0, 0, 0], nave=[0, 0, 0, 0])
+        if ev != "Location":
+            ov_sistema(sys)
+    elif ev == "Disembark" and L.alerta_de(D.get("A"), E.get("sys")):
+        ov_sistema(E.get("sys"))
+    elif ev == "FactionKillBond":
+        ov_combate(entry, bool((state or {}).get("OnFoot")))
+
+
+def ov_prueba():
+    """Botón «Probar» de Ajustes: enseña los 4 avisos en el juego."""
+    OV["prob"] = 0
+    sys = E.get("sys") or ""
+    if not L.aviso_sistema(D, sys):
+        h = L.que_hacer_hoy(D, E.get("pos"), 1)
+        sys = h[0]["sys"] if h else next(iter(((D.get("F") or {}).get("sistemas") or {})), "")
+    ov_bloque("sis", L.aviso_sistema(D, sys) or [("CDSN · PRUEBA", "", 0, "large"), ("Sin datos aún", "mu", 0, "normal")], ttl=20, forzar=True)
+    ov_bloque("com", [("⚔ COMBATE A PIE · PRUEBA", "", 0, "large"), ("Bajas: 7 · 245.000 cr", "", 0, "normal"),
+                      ("Para CDSN: 7 · 245.000 cr", "fa", 0, "normal"), ("⚔ DEFENSA EN CURSO · 2-1", "fa", 1, "normal")], ttl=20, forzar=True)
+    ov_hoy(forzar=True)
+    ov_bloque("env", [("✓ CDSN · 3 acciones compartidas (prueba)", "fa", 0, "normal")], ttl=20, forzar=True)
+    if VAR.get("ovest") is not None:
+        UI["frame"].after(1500, lambda: VAR["ovest"].configure(text=f"Overlay: {OV['estado']}"))
+
+
 # ---------- Pestaña CDSN en Ajustes ----------
 VAR = {}
 
@@ -983,6 +1175,7 @@ def _prefs(parent):
     VAR["clave"] = tk.StringVar(value=(config.get_str("cdsn_clave", default="") or ""))
     VAR["auto"] = tk.BooleanVar(value=bool(config.get_bool("cdsn_auto", default=True)))
     VAR["flota"] = tk.BooleanVar(value=bool(config.get_bool("cdsn_flota", default=False)))
+    VAR["ov"] = tk.BooleanVar(value=ov_on())
     r = 0
     for w in (nb.Label(f, text=f"CDSN · Caballeros de Sion · v{VERSION}"),
               nb.Checkbutton(f, text="Mostrar el panel de CDSN", variable=VAR["activo"]),
@@ -997,9 +1190,15 @@ def _prefs(parent):
               nb.Checkbutton(f, text="Compartir mi flota con el Almirantazgo (naves, rol, capacidad y dónde está cada una, también la que llevas)",
                              variable=VAR["flota"]),
               nb.Label(f, text="Sirve para planificar operaciones. Solo la ven el almirante y el estado mayor, no la web pública.\n"
-                               "Usa la misma clave. Se actualiza al atracar, al abrir el astillero y al cambiar de nave.")):
+                               "Usa la misma clave. Se actualiza al atracar, al abrir el astillero y al cambiar de nave."),
+              nb.Checkbutton(f, text="Avisos dentro del juego (overlay): sistema de CDSN, combate, qué hacer hoy y «compartido»",
+                             variable=VAR["ov"]),
+              nb.Label(f, text="Necesita el plugin EDMCModernOverlay (o EDMCOverlay) instalado aparte. Elite en ventana sin bordes."),
+              getattr(nb, "Button", ttk.Button)(f, text="Probar avisos en el juego", command=ov_prueba)):
         w.grid(row=r, column=0, sticky="w", padx=10, pady=3)
         r += 1
+    VAR["ovest"] = nb.Label(f, text=f"Overlay: {OV['estado']}")
+    VAR["ovest"].grid(row=r, column=0, sticky="w", padx=10, pady=3)
     return f
 
 
@@ -1010,6 +1209,8 @@ def prefs_changed(cmdr, is_beta):
         AUTO["on"] = bool(VAR["auto"].get())
         config.set("cdsn_auto", AUTO["on"])
     HOLA["t"] = 0   # v0.2.9: al cambiar ajustes, se vuelve a avisar
+    if "ov" in VAR:
+        config.set("cdsn_overlay", bool(VAR["ov"].get()))   # v0.3
     if "flota" in VAR:
         config.set("cdsn_flota", bool(VAR["flota"].get()))
         if VAR["flota"].get():
