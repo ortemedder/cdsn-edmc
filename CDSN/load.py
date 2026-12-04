@@ -32,7 +32,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # para importar cdsn_logica.py de esta misma carpeta
 import cdsn_logica as L
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 NOMBRE = "CDSN"
 plugin_name = __name__.split(".")[0] if "." in __name__ else "CDSN"
 logger = logging.getLogger(f"{appname}.{plugin_name}")
@@ -625,6 +625,22 @@ RECETA = {"Efficient": "Eficiente", "LongRange": "Largo alcance", "ShortRange": 
           "HeavyDutyPlus": "Muy reforzado", "Boosted": "Sobrecargada", "Hiccups": "Fiable"}
 
 
+def lo_falta(state):
+    sid = (state or {}).get("ShipID")
+    return sid is not None and bool(state.get("Modules")) and str(sid) not in LO
+
+
+def lo_estado(state, entry):
+    """Un Loadout hecho con el estado de EDMC (cuando el juego ya mandó el suyo antes de abrir EDMC)."""
+    M = state.get("Modules") or {}
+    return {"timestamp": entry.get("timestamp") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "event": "Loadout",
+            "Ship": state.get("ShipType") or "", "ShipID": state.get("ShipID"), "ShipName": state.get("ShipName") or "",
+            "ShipIdent": state.get("ShipIdent") or "", "HullValue": state.get("HullValue") or 0,
+            "ModulesValue": state.get("ModulesValue") or 0, "Rebuy": state.get("Rebuy") or 0,
+            "CargoCapacity": state.get("CargoCapacity") or 0, "MaxJumpRange": 0,
+            "Modules": list(M.values()) if isinstance(M, dict) else list(M)}
+
+
 def lo_carga():
     try:
         with open(LO_FICH, encoding="utf-8") as f:
@@ -771,7 +787,7 @@ def ficha(sid):
         pon(f"{(ROL_ICO.get(r.get('rol', ''), '') + ' ' + r['rol']).strip() if r.get('rol') else 'sin rol aún'} · en {donde} · "
             f"{'aquí' if d is not None and d < 0.01 else (f'{d:.1f} ly'.replace('.', ',') if d is not None else 'distancia desconocida')}\n", "mu")
         if not lo:
-            pon("\nSin módulos registrados aún: sube a esta nave una vez con EDMC y el plugin abiertos.\n", "mu")
+            pon("\nSin módulos registrados aún: sube a esta nave con EDMC abierto\n(si ya vas en ella, basta con saltar, atracar o tocar el equipamiento).\n", "mu")
         else:
             val = int(lo.get("HullValue") or 0) + int(lo.get("ModulesValue") or 0)
             pon(f"Carga {int(lo.get('CargoCapacity') or 0)} t · Salto {float(lo.get('MaxJumpRange') or 0):.1f} ly".replace(".", ",", 1)
@@ -916,6 +932,8 @@ def journal_entry(cmdr, is_beta, system, station, entry, state):
             pos_guarda(entry.get("StarSystem") or system, entry["StarPos"])
         if ev == "Loadout":
             flota_loadout(entry)
+        elif lo_falta(state):      # v0.3.1: EDMC abierto después del juego: se saca de lo que EDMC ya sabe
+            flota_loadout(lo_estado(state, entry))
         elif ev == "StoredShips":
             flota_stored(entry)
         elif ev in ("ShipyardSwap", "ShipyardTransfer", "ShipyardSell", "SellShipOnRebuy", "ShipyardBuy"):
