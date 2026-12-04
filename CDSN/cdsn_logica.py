@@ -211,3 +211,120 @@ def panel(D, E):
         L.append((re.sub(r"\[\[(.+?)\]\]", r"\1", p["titular"])[:140], ""))
         L.append(({"alto": "🔴 riesgo alto", "medio": "🟠 riesgo medio", "bajo": "🟢 riesgo bajo"}.get(p.get("riesgo"), ""), "mu"))
     return "🛰 LA CRÓNICA DE SION", L
+
+
+# ---------- v0.3: avisos dentro del juego (overlay). Mismas reglas de conflictos que el escucha, el radar y la web ----------
+DIAS_CONF = 7
+# tono: fa = a favor (verde), di = disputado (amarillo), gr = grave (rojo), pu = pendiente (morado), av = aviso (naranja)
+FASES = {"victoria": ("VICTORIA SEGURA", "fa", 0), "a_un_dia": ("A UN DÍA DE GANAR", "fa", 1), "defensa": ("DEFENSA EN CURSO", "fa", 1),
+         "disputado": ("DISPUTADO", "di", 0), "igualado": ("DISPUTADO", "di", 1), "decisivo": ("DÍA DECISIVO", "gr", 1),
+         "derrota": ("SISTEMA EN DERROTA", "gr", 1), "sin_remedio": ("SISTEMA EN DERROTA", "gr", 1)}
+PIERDE_HOY = ("decisivo", "derrota", "sin_remedio")
+CRIT = re.compile(r"DECISIVO|DERROTA|RETIRADA INMINENTE|^RETIRADA$|POSIBLE ATAQUE|^HUECO")   # lo que se puede perder ya (como la web)
+
+
+def corta(t, n):
+    return t if len(t) <= n else t[:n].rsplit(" ", 1)[0].rstrip(" ,·") + "…"
+
+
+def fase_conf(g, p, dia):
+    q = DIAS_CONF + 1 - dia
+    if p + q < g:
+        return "victoria"
+    if g + q < p:
+        return "sin_remedio"
+    if p == 3 or (dia >= DIAS_CONF and abs(g - p) <= 1):
+        return "decisivo"
+    if g == 3 and p <= 1:
+        return "a_un_dia"
+    if g > p:
+        return "defensa"
+    if g < p:
+        return "derrota"
+    return "disputado" if g == 0 and dia <= 3 else "igualado"
+
+
+def conflicto(c):
+    """Un conflicto de faccion.json -> dict con tit, tono, parp, ico, texto (igual que la web)."""
+    g, p, t = c.get("ganados") or 0, c.get("perdidos") or 0, (c.get("tipo") or "").lower()
+    ico = "✉" if t == "election" else "⚔"
+    if c.get("estado") == "pending" or c.get("fase") == "pendiente":
+        tit = "ELECCIONES PENDIENTES" if t == "election" else "GUERRA PENDIENTE"
+        return {"fase": "pendiente", "tit": tit, "tono": "pu", "parp": 0, "ico": ico,
+                "texto": f"{ico} {tit} contra {c.get('contra') or '?'} · empieza tras el tick"}
+    dia, exacto = c.get("dia") or 0, bool(c.get("dia_exacto"))
+    if not dia:
+        dia, exacto = min(DIAS_CONF, g + p + 1), False
+    fase = c.get("fase") if c.get("fase") in FASES else fase_conf(g, p, dia)
+    tit, tono, parp = FASES[fase]
+    return {"fase": fase, "tit": tit, "tono": tono, "parp": parp, "ico": ico,
+            "texto": f"{ico} {tit} · {g}-{p} · día {'' if exacto else '≥'}{dia}/{DIAS_CONF} · contra {c.get('contra') or '?'}"}
+
+
+def conflictos_de(s):
+    return [conflicto(c) for c in (s or {}).get("conflictos") or []]
+
+
+def es_nuestro(s):
+    return bool(s) and not s.get("fuera") and (s.get("inf") or 0) > 0
+
+
+def alerta_de(A, sys):
+    """La alerta del sistema tal como la calcula el escucha para la web y el radar (alertas.json)."""
+    a = ((A or {}).get("sistemas") or {}).get(sys) or {}
+    if not a.get("niv") or not a.get("tit") or a.get("tono") == "no":
+        return None
+    return {"tit": f"{a.get('ico') or ''} {a['tit']}".strip(), "txt": a.get("txt") or "", "tono": a.get("tono") or "av",
+            "parp": 1 if a.get("parp") or a.get("alarma") else 0, "critico": bool(a.get("critico")),
+            "grupo": a.get("grupo") or 99, "raw": a}
+
+
+def aviso_sistema(D, sys):
+    """Al llegar a un sistema de CDSN: [(texto, tono, parpadea, tamaño)] o [] si no es nuestro."""
+    F, A, C = D.get("F") or {}, D.get("A") or {}, D.get("C") or {}
+    s = (F.get("sistemas") or {}).get(sys) if sys else None
+    if not es_nuestro(s):
+        return []
+    n = niveles(D.get("I")).get(sys.lower())
+    d = s["inf"] - (inf_en(s, time.time() - 86400) or s["inf"])
+    out = [(f"{'◆ BASTIÓN ' + str(n) + ' · ' if n else 'CDSN · '}{sys.upper()}", "", 0, "large"),
+           (f"Caballeros de Sion {c1(s['inf'])} %" + (f" ({'+' if d >= 0 else ''}{c1(d)} en 24 h)" if abs(d) >= 0.1 else "")
+            + (" · controla" if s.get("ctrl") else ""), "", 0, "normal")]
+    a = alerta_de(A, sys)
+    if a:
+        out.append((a["tit"], a["tono"], a["parp"], "normal"))
+        if a["txt"]:
+            out.append((corta(a["txt"], 90), "mu", 0, "normal"))
+    else:
+        for k in conflictos_de(s):          # por si alertas.json va atrasado
+            out.append((k["texto"], k["tono"], k["parp"], "normal"))
+    t = tarea_parte(C, sys)
+    if t:
+        out.append((f"➜ {corta(t, 90)}", "av", 0, "normal"))
+    return out[:6]
+
+
+def que_hacer_hoy(D, pos=None, n=3):
+    """Los sistemas que más necesitan ayuda hoy: [{sys, tit, txt, tono, parp, ly, niv}].
+    Orden (como la web): lo que se puede perder hoy → bastiones nivel 1 → nivel 2 → CMDRs de CDSN → históricos → resto;
+    dentro, de más a menos grave y lo más cerca."""
+    F, A = D.get("F") or {}, D.get("A") or {}
+    niv = niveles(D.get("I"))
+    cand = []
+    for sys, s in (F.get("sistemas") or {}).items():
+        if not es_nuestro(s):
+            continue
+        a = alerta_de(A, sys)
+        if not a:
+            continue
+        t = a["tono"]
+        sev = 0 if a["critico"] else 1 if t == "gr" else 2 if t in ("di", "pu") else 3 if t == "av" and "EXPANSIÓN" not in a["tit"] else None
+        if sev is None:
+            continue
+        ly = math.dist(pos, s["pos"]) if pos and s.get("pos") else None
+        nv = niv.get(sys.lower())
+        g = nv or a["grupo"]
+        cand.append(((0 if a["critico"] else 1, g, sev, ly if ly is not None else 1e9),
+                     {"sys": sys, "tit": a["tit"], "txt": a["txt"], "tono": t, "parp": a["parp"], "ly": ly, "niv": nv}))
+    cand.sort(key=lambda x: x[0])
+    return [c for _, c in cand[:n]]

@@ -88,6 +88,26 @@ Coriolis. Los módulos se conocen al subir a esa nave con el plugin
 puesto; se guardan en naves.json dentro de la carpeta CDSN.
 
 
+3c. AVISOS DENTRO DEL JUEGO (overlay, desde la v0.3)
+-----------------------------------------------------
+Si instalas también el plugin EDMCModernOverlay (o el antiguo
+EDMCOverlay), CDSN escribe avisos encima de Elite:
+- Al saltar a un sistema de CDSN: nombre, influencia, si es
+  bastión, la alerta (DEFENSA EN CURSO, DISPUTADO, DÍA DECISIVO,
+  SISTEMA EN DERROTA…, igual que la web y el radar) y la tarea
+  del parte. Lo grave parpadea.
+- En combate (a pie o en nave): bajas y créditos de la sesión,
+  cuántas son para CDSN y el marcador del conflicto. Si matas a
+  alguien de CDSN, aviso rojo: estás en el bando contrario.
+- Qué hacer hoy: una vez al día, al entrar al juego, los 3
+  sistemas que más necesitan ayuda (primero lo que se puede
+  perder hoy, luego los bastiones).
+- «✓ acciones compartidas» cuando se envía lo que haces.
+Elite tiene que estar en «ventana sin bordes». Se apaga y se
+prueba en Settings → CDSN («Probar avisos en el juego»). Si
+no tienes el overlay instalado, el plugin funciona igual.
+
+
 4. COMPARTIR LO QUE HACES POR CDSN (opcional)
 ---------------------------------------------
 Viene DESACTIVADO. Para activarlo:
