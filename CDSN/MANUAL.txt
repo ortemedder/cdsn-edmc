@@ -103,6 +103,11 @@ EDMCOverlay), CDSN escribe avisos encima de Elite:
   sistemas que más necesitan ayuda (primero lo que se puede
   perder hoy, luego los bastiones).
 - «✓ acciones compartidas» cuando se envía lo que haces.
+- Siguiente salto (al fijar destino sale en el panel; al cargar
+  el salto, también en el juego): si vas a un sistema de CDSN
+  con datos viejos («al llegar se actualizan ✓») y si la
+  estrella NO es repostable y vas justo de combustible (mira
+  también la ruta trazada hasta la próxima estrella repostable).
 Elite tiene que estar en «ventana sin bordes». Se apaga y se
 prueba en Settings → CDSN («Probar avisos en el juego»).
 Ahí mismo eliges la esquina (arriba/abajo, izquierda/derecha)

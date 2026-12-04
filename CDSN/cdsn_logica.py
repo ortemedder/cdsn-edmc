@@ -328,3 +328,43 @@ def que_hacer_hoy(D, pos=None, n=3):
                      {"sys": sys, "tit": a["tit"], "txt": a["txt"], "tono": t, "parp": a["parp"], "ly": ly, "niv": nv}))
     cand.sort(key=lambda x: x[0])
     return [c for _, c in cand[:n]]
+
+
+# ---------- v0.3.3: aviso del siguiente salto (datos viejos y estrella para repostar) ----------
+def repostable(clase):
+    return str(clase or "").split("_")[0] in ("K", "G", "B", "F", "O", "A", "M")
+
+
+def aviso_salto(D, destino, clase, fuel=None, fuel_max=None, fuel_salto=None, siguientes=()):
+    """Antes de llegar: [(texto, tono, parpadea, tamaño)]. siguientes = clases de estrella de la ruta después del destino."""
+    out = []
+    s = ((D.get("F") or {}).get("sistemas") or {}).get(destino) if destino else None
+    if es_nuestro(s):
+        dias = (time.time() - (s.get("t") or 0)) / 86400
+        n = niveles(D.get("I")).get(destino.lower())
+        tit = f"➤ {'◆ BASTIÓN ' + str(n) + ' · ' if n else 'CDSN · '}{destino}"
+        if dias >= 1:
+            out.append((tit, "", 0, "large"))
+            out.append((f"📡 Sus datos tienen {int(dias)} día{'s' if int(dias) != 1 else ''}: al llegar se actualizan ✓", "fa", 0, "normal"))
+    # combustible
+    if fuel is not None:
+        ok = repostable(clase)
+        if ok and fuel_max and fuel < fuel_max * 0.5:
+            out.append((f"⛽ Estrella repostable ({clase}): llena el depósito · te quedan {c1(fuel)} t", "fa", 0, "normal"))
+        elif not ok:
+            sin = 1
+            for c in siguientes:
+                if repostable(c):
+                    break
+                sin += 1
+            hace_falta = sin + 1 if siguientes or sin > 1 else 2      # saltos hasta una estrella repostable (contando este)
+            if fuel_salto:
+                puedo = int(fuel // fuel_salto)
+                if puedo < hace_falta:
+                    out.append((f"⚠ ESTRELLA NO REPOSTABLE ({clase}) · combustible para {puedo} salto{'s' if puedo != 1 else ''}"
+                                f" y la próxima repostable está a {hace_falta}", "gr", 1, "normal"))
+                elif puedo == hace_falta:
+                    out.append((f"⚠ Estrella no repostable ({clase}) · vas justo de combustible ({c1(fuel)} t)", "av", 0, "normal"))
+            elif fuel_max and fuel < fuel_max * 0.25:
+                out.append((f"⚠ Estrella no repostable ({clase}) y te queda poco combustible ({c1(fuel)} t)", "gr", 1, "normal"))
+    return out

@@ -32,7 +32,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # para importar cdsn_logica.py de esta misma carpeta
 import cdsn_logica as L
 
-VERSION = "0.3.2"
+VERSION = "0.3.3"
 NOMBRE = "CDSN"
 plugin_name = __name__.split(".")[0] if "." in __name__ else "CDSN"
 logger = logging.getLogger(f"{appname}.{plugin_name}")
@@ -884,6 +884,8 @@ def pinta():
         tit, lineas = "CDSN", [(f"Error: {e}", "bad")]
     if compartiendo() and E.get("envio"):
         lineas = list(lineas)[:5] + [(f"↑ Compartir: {E['envio']}", "mu")]   # v0.2
+    if E.get("salto"):                                                         # v0.3.3: siguiente salto
+        lineas = [E["salto"]] + list(lineas)[:5]
     if E.get("act_lista"):
         lineas = list(lineas)[:5] + [(f"⟳ CDSN v{E['act_lista']} lista: reinicia EDMC para usarla", "am")]   # v0.2.5
     UI["tit"]["text"] = seguro(tit)
@@ -1165,8 +1167,49 @@ def ov_compartido(n):
         ov_bloque("env", [(f"✓ CDSN · {n} acci{'ón' if n == 1 else 'ones'} compartida{'s' if n != 1 else ''}", "fa", 0, "normal")], ttl=6)
 
 
+TONO_PANEL = {"fa": "ok", "gr": "bad", "av": "am", "di": "am", "pu": "am", "mu": "mu", "": ""}
+
+
+def combustible(ev, entry):
+    """v0.3.3: lo que gasta cada salto, el depósito y la ruta trazada (para avisar de estrellas no repostables)."""
+    if ev == "FSDJump":
+        if entry.get("FuelUsed"):
+            G = (E.get("gastos") or [])[-4:] + [float(entry["FuelUsed"])]
+            E["gastos"] = G
+        if entry.get("FuelLevel") is not None:
+            E["fuel"] = float(entry["FuelLevel"])
+    elif ev == "Loadout" and isinstance(entry.get("FuelCapacity"), dict):
+        E["fuel_max"] = float(entry["FuelCapacity"].get("Main") or 0) or None
+    elif ev == "FuelScoop" and entry.get("Total") is not None:
+        E["fuel"] = float(entry["Total"])
+    elif ev == "NavRoute" and entry.get("Route"):
+        E["ruta"] = [(x.get("StarSystem"), x.get("StarClass")) for x in entry["Route"]]
+    elif ev == "NavRouteClear":
+        E["ruta"] = []
+
+
+def salto_aviso(destino, clase):
+    ruta = E.get("ruta") or []
+    nombres = [r[0] for r in ruta]
+    sig = [c for _, c in ruta[nombres.index(destino) + 1:]] if destino in nombres else []
+    G = E.get("gastos") or []
+    return L.aviso_salto(D, destino, clase, E.get("fuel"), E.get("fuel_max"), max(G) if G else None, sig)
+
+
 def ov_evento(ev, entry, state):
     """Lo que el overlay hace con cada evento del diario."""
+    combustible(ev, entry)
+    if ev in ("FSDTarget", "StartJump") and (ev == "FSDTarget" or entry.get("JumpType") == "Hyperspace"):
+        destino = entry.get("Name") or entry.get("StarSystem") or ""
+        lin = salto_aviso(destino, entry.get("StarClass"))
+        lin_p = [x for x in lin if x[3] != "large"]
+        E["salto"] = (f"➤ {destino}: " + lin_p[0][0].lstrip("📡⛽⚠ "), TONO_PANEL.get(lin_p[0][1], "")) if lin_p else None
+        if ev == "StartJump" and lin:
+            ov_bloque("sis", lin, ttl=20)      # en el sitio del aviso del sistema: al llegar se cambia por el del sistema
+        pinta()
+        return
+    if ev in ("FSDJump", "CarrierJump", "Location") and E.get("salto"):
+        E["salto"] = None
     if not D.get("F"):
         return
     if ev in ("Location", "FSDJump", "CarrierJump"):
@@ -1202,6 +1245,13 @@ def ov_prueba():
     ov_bloque("env", [("✓ CDSN · 3 acciones compartidas (prueba)", "fa", 0, "normal")], ttl=20, forzar=True)
     if VAR.get("ovest") is not None:
         UI["frame"].after(1500, lambda: VAR["ovest"].configure(text=f"Overlay: {OV['estado']}"))
+
+
+def dashboard_entry(cmdr, is_beta, entry):
+    """v0.3.3: Status.json (combustible en tiempo real)."""
+    f = (entry or {}).get("Fuel")
+    if isinstance(f, dict) and f.get("FuelMain") is not None:
+        E["fuel"] = float(f["FuelMain"])
 
 
 # ---------- Pestaña CDSN en Ajustes ----------
