@@ -1031,7 +1031,7 @@ def sitio(clave, lineas):
     else:
         x = 40
     return max(0, min(1260, x + OVP["dx"])), max(0, min(940, y))
-COMB = {"sys": "", "c": [0, 0, 0, 0]}   # [bajas, cr, bajas CDSN, cr CDSN] del sistema (v0.3.4: uno solo, a pie y en nave)
+COMB = {"sys": "", "c": [0, 0, 0, 0], "ult": 0}   # [bajas, cr, bajas CDSN, cr CDSN] del sistema (v0.3.4: uno solo, a pie y en nave)
 HOY = {"dia": ""}
 
 
@@ -1144,6 +1144,10 @@ def ov_hoy_dia():
 
 
 def ov_combate(entry, a_pie):
+    sys = E.get("sys") or ""
+    if sys != COMB["sys"] or time.time() - COMB["ult"] > 3600:   # v0.3.4: solo empieza de cero en otra zona o tras 1 h sin bajas
+        COMB.update(sys=sys, c=[0, 0, 0, 0])                    # (morir, reaparecer o recargar la partida no lo borra)
+    COMB["ult"] = time.time()
     c = COMB["c"]
     v = int(entry.get("Reward") or 0)
     c[0] += 1
@@ -1218,12 +1222,8 @@ def ov_evento(ev, entry, state):
         return
     if ev in ("Location", "FSDJump", "CarrierJump"):
         ov_hoy_dia()
-    if ev == "LoadGame":
-        COMB.update(sys="", c=[0, 0, 0, 0])
     if ev in ("FSDJump", "CarrierJump", "Location"):
         sys = entry.get("StarSystem") or ""
-        if sys and sys != COMB["sys"]:
-            COMB.update(sys=sys, c=[0, 0, 0, 0])
         if ev != "Location":
             ov_sistema(sys)
     elif ev == "Disembark" and L.alerta_de(D.get("A"), E.get("sys")):
