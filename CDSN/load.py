@@ -32,7 +32,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # para importar cdsn_logica.py de esta misma carpeta
 import cdsn_logica as L
 
-VERSION = "0.3.3"
+VERSION = "0.3.4"
 NOMBRE = "CDSN"
 plugin_name = __name__.split(".")[0] if "." in __name__ else "CDSN"
 logger = logging.getLogger(f"{appname}.{plugin_name}")
@@ -237,9 +237,13 @@ def enviar(s):
     avisa()
 
 
+SEQ = {"n": 0}
+
+
 def comparte(cmdr, tipo, sistema, estacion, valor=0, inf=0, detalle="", entry=None):
     if not compartiendo():
         return
+    SEQ["n"] += 1   # v0.3.4: dos bajas en el mismo segundo y del mismo valor ya no se cuentan como una
     t = int(time.time())
     if entry and entry.get("timestamp"):
         try:
@@ -249,7 +253,8 @@ def comparte(cmdr, tipo, sistema, estacion, valor=0, inf=0, detalle="", entry=No
     with PL:
         PEND.append({"cmdr": cmdr, "tipo": tipo, "t": t, "sistema": sistema or "", "estacion": estacion or "",
                      "valor": int(valor or 0), "inf": int(inf or 0), "detalle": detalle[:120],
-                     "huella": f"{cmdr}|{tipo}|{(entry or {}).get('timestamp', t)}|{(entry or {}).get('MissionID', '')}|{valor}"})
+                     "huella": f"{cmdr}|{tipo}|{(entry or {}).get('timestamp', t)}|{(entry or {}).get('MissionID', '')}|{valor}"
+                     + (f"|{int(time.time())}.{SEQ['n']}" if tipo == "zc" else "")})
     if len(PEND) >= 20:
         Q.put("enviar")
 
@@ -1026,7 +1031,7 @@ def sitio(clave, lineas):
     else:
         x = 40
     return max(0, min(1260, x + OVP["dx"])), max(0, min(940, y))
-COMB = {"sys": "", "pie": [0, 0, 0, 0], "nave": [0, 0, 0, 0], "contra": 0}   # [bajas, cr, bajas CDSN, cr CDSN]
+COMB = {"sys": "", "c": [0, 0, 0, 0]}   # [bajas, cr, bajas CDSN, cr CDSN] del sistema (v0.3.4: uno solo, a pie y en nave)
 HOY = {"dia": ""}
 
 
@@ -1139,8 +1144,7 @@ def ov_hoy_dia():
 
 
 def ov_combate(entry, a_pie):
-    m = "pie" if a_pie else "nave"
-    c = COMB[m]
+    c = COMB["c"]
     v = int(entry.get("Reward") or 0)
     c[0] += 1
     c[1] += v
@@ -1215,11 +1219,11 @@ def ov_evento(ev, entry, state):
     if ev in ("Location", "FSDJump", "CarrierJump"):
         ov_hoy_dia()
     if ev == "LoadGame":
-        COMB.update(sys="", pie=[0, 0, 0, 0], nave=[0, 0, 0, 0])
+        COMB.update(sys="", c=[0, 0, 0, 0])
     if ev in ("FSDJump", "CarrierJump", "Location"):
         sys = entry.get("StarSystem") or ""
-        if sys != COMB["sys"]:
-            COMB.update(sys=sys, pie=[0, 0, 0, 0], nave=[0, 0, 0, 0])
+        if sys and sys != COMB["sys"]:
+            COMB.update(sys=sys, c=[0, 0, 0, 0])
         if ev != "Location":
             ov_sistema(sys)
     elif ev == "Disembark" and L.alerta_de(D.get("A"), E.get("sys")):
