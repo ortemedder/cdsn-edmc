@@ -1,0 +1,29 @@
+Autosalto para EDMC · v0.1.0 (primera prueba)
+Solo para quien usa el Autosalto Elite (v2.0 beta 40 o más nueva).
+
+INSTALAR
+1. Copia esta carpeta "Autosalto" en la carpeta de plugins de EDMC (File > Settings > Plugins > Open).
+2. Reinicia EDMC.
+3. En File > Settings > Autosalto pulsa «Buscar…» y elige la carpeta del Autosalto
+   (la que tiene autosalto.py / el .exe y, con el autosalto en marcha, autosalto_activo.json).
+4. Para ver los avisos dentro del juego hace falta EDMCModernOverlay (o EDMCOverlay) y Elite en ventana sin bordes.
+   Pulsa «Probar avisos en el juego» para verlos.
+
+QUÉ SALE
+- Panel en EDMC: fase, ruta, progreso, siguiente estrella y las 3 de después (⛽ repostable, ✗ no, ⚡ neutrón),
+  combustible y para cuántos saltos da, temperatura, disipadores, tiempos (este, media, mejor, peor),
+  viaje y lo que falta, neutrones y sobrecargas, repostajes y el módulo más bajo.
+- En el juego (abajo a la derecha por defecto):
+  · Barra fija mientras salta (se oculta sola en el proceso 5 de neutrones).
+  · Avisos en rojo: parado, calor, combustible bajo, estrella no repostable con combustible justo,
+    interdicción, disipadores a 0.
+  · Al llegar a cada sistema, al entrar en un neutrón y al coger la sobrecarga.
+  · Resumen al terminar el viaje.
+
+PAUSA / SEGUIR
+Botones opcionales (apagados por defecto, se activan en Ajustes). Crean o borran pausa.flag en la carpeta del
+Autosalto, lo mismo que el botón PAUSA del lanzador. No hay botón de parar.
+
+PRIVACIDAD
+Solo lee los archivos que el Autosalto ya escribe en su carpeta. No envía nada a ningún sitio.
+Se actualiza solo desde GitHub (se puede apagar en Ajustes).

@@ -37,5 +37,8 @@ En EDMC, **File → Settings → EDDN**:
 ---
 Creado por ortemedder@gmail.com (almirante ORTEM ED DER) con Claude.
 
+## Plugin Autosalto (aparte, v0.1.0 en pruebas)
+Para quien usa el **Autosalto Elite**: carpeta [`Autosalto/`](Autosalto/LEEME.txt). Enseña en EDMC y encima del juego lo que hace el autosalto (fase, salto, destino, combustible, temperatura, tiempos, neutrones y avisos). Solo lee los archivos de la carpeta del Autosalto; no envía nada. Se instala igual que CDSN (copiar la carpeta `Autosalto` en plugins) y puede convivir con él.
+
 ## Servidor
 El código del servidor de contribuciones (Cloudflare) está en la carpeta `servidor/`; los CMDR no lo necesitan.
