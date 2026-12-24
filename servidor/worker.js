@@ -22,7 +22,7 @@ async function prepara(env) {
 
 // Una clave por grupo (secretos de Cloudflare). CLAVE sigue valiendo y es la del almirante.
 const GRUPOS = [["CLAVE", "almirante"], ["CLAVE_ALMIRANTE", "almirante"], ["CLAVE_EM", "estado mayor"],
-                ["CLAVE_PILOTOS", "pilotos"], ["CLAVE_NOVATOS", "novatos"]];
+                ["CLAVE_PILOTOS", "pilotos"], ["CLAVE_NOVATOS", "novatos"], ["CLAVE_JUGADORES", "jugadores"]];
 function grupoDe(env, d) {
   if (!d) return null;
   for (const [n, g] of GRUPOS) { const k = String(env[n] || "").trim(); if (k && k === d) return g; }

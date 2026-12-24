@@ -14,7 +14,7 @@ Cloudflare coge el código de este repositorio y lo vuelve a desplegar solo cada
    - *Build command*: vacío · *Deploy command*: `npx wrangler deploy`
    Guarda. Hará el primer despliegue solo (la base de datos D1 ya va enlazada en `wrangler.toml`).
 2. **Claves (una por grupo):** Workers → `cdsn` → **Settings → Variables and Secrets → Add** · *Type* **Secret** (nunca *Text*, ni en *Build*):
-   - `CLAVE` → almirante · `CLAVE_EM` → estado mayor · `CLAVE_PILOTOS` → pilotos · `CLAVE_NOVATOS` → novatos.
+   - `CLAVE` → almirante · `CLAVE_EM` → estado mayor · `CLAVE_PILOTOS` → pilotos · `CLAVE_NOVATOS` → novatos · `CLAVE_JUGADORES` → jugadores (mismos permisos que pilotos).
    - Cada acción se guarda con su grupo. Para echar a un grupo, cambia o borra solo su clave.
    Es la que los CMDR ponen en EDMC (pestaña CDSN). Si se filtra, cámbiala aquí y avisa en Discord.
 3. **Prueba:** abre https://cdsn.ortemedder-de7.workers.dev/resumen → debe salir un JSON (vacío al principio). La tabla se crea sola la primera vez.
