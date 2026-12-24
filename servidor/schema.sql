@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS acciones (
   inf       INTEGER DEFAULT 0,         -- influencia de la misión: número de «+» (0-5)
   detalle   TEXT,
   huella    TEXT UNIQUE,               -- para no contar dos veces la misma acción
-  grupo     TEXT                       -- almirante | estado mayor | pilotos | novatos (según la clave usada)
+  grupo     TEXT                       -- almirante | estado mayor | pilotos | novatos | jugadores (según la clave usada)
 );
 CREATE INDEX IF NOT EXISTS i_t ON acciones(t);
 CREATE INDEX IF NOT EXISTS i_cmdr ON acciones(cmdr);
