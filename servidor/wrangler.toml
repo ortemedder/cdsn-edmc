@@ -5,6 +5,10 @@ compatibility_date = "2025-11-01"
 workers_dev = true
 keep_vars = true   # no borrar las variables puestas a mano en el panel al desplegar
 
+# Cada día a las 4:15 UTC borra las acciones antiguas (el plazo es DIAS_GUARDAR, en worker.js)
+[triggers]
+crons = ["15 4 * * *"]
+
 [[d1_databases]]
 binding = "DB"
 database_name = "cdsn"

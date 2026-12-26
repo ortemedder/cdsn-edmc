@@ -3,6 +3,9 @@
 const WEB = "https://ortemedder.github.io";
 const TIPOS = new Set(["mision", "comercio", "mineria", "recompensa", "bonos", "exploracion", "zc"]);
 const MAX = 200;   // acciones por envío
+// Plazo de conservación: las acciones con más días que estos se borran solas cada madrugada (cron de wrangler.toml).
+// Para cambiarlo, basta con este número. Nunca menos de 30: es lo que usa /resumen y lo que admite /accion.
+const DIAS_GUARDAR = 90;
 
 // La tabla se crea sola la primera vez (así no hace falta pegar schema.sql en la consola de D1)
 let LISTA = false;
@@ -147,7 +150,18 @@ async function flotaLee(req, env, o) {
   return json({t: Math.floor(Date.now() / 1000), naves: r.results || []}, 200, o, {"Cache-Control": "no-store"});
 }
 
+// ---------- borrado de lo antiguo (solo la tabla «acciones»; flota e instalados no se tocan) ----------
+async function borraAntiguas(env, ahora) {
+  if (!(DIAS_GUARDAR >= 30)) throw new Error("DIAS_GUARDAR no puede ser menor de 30");
+  const r = await env.DB.prepare("DELETE FROM acciones WHERE t<?").bind(ahora - DIAS_GUARDAR * 86400).run();
+  console.log(`borradas ${r.meta.changes} acciones de más de ${DIAS_GUARDAR} días`);
+}
+
 export default {
+  async scheduled(ev, env) {
+    await prepara(env);
+    await borraAntiguas(env, Math.floor(ev.scheduledTime / 1000));
+  },
   async fetch(req, env, ctx) {
     const u = new URL(req.url), o = req.headers.get("Origin") || "";
     if (req.method === "OPTIONS") return new Response(null, {headers: cors(o)});

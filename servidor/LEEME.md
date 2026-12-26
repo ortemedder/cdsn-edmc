@@ -27,4 +27,9 @@ Cloudflare coge el código de este repositorio y lo vuelve a desplegar solo cada
 - `GET /resumen`: totales por CMDR y tipo (7 días), por CMDR (30 días), por sistema (7 días) y las 20 últimas. Caché de 5 minutos.
   Las bajas en zona de conflicto (`zc`) no cuentan como acciones ni suman créditos (ya cuentan al cobrar los bonos): salen aparte como `bajas`.
 
+## Cuánto se guardan las acciones
+Cada día a las 4:15 UTC se borran solas las acciones de más de **90 días** (según la fecha de la acción en el juego).
+El plazo es `DIAS_GUARDAR`, al principio de `worker.js`; no puede bajar de 30, que es lo que usa el resumen.
+La flota y la lista de instalados no se borran con esto.
+
 Plan gratuito de Cloudflare: 100.000 peticiones al día y 5 GB de D1, muy por encima de lo que necesita el escuadrón.
