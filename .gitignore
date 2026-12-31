@@ -6,3 +6,5 @@ clave.txt
 *.zip
 CDSN/naves.json
 CDSN/bonos.json
+CDSN/pendientes.json
+CDSN/sesion.json
