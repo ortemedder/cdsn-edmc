@@ -93,9 +93,26 @@ dónde está guardada cada una y a qué distancia de donde estás,
 ordenadas de la más cercana a la más lejana. ★ = la nave en la que
 vas. También su rol (carga, minería, combate…), carga y salto.
 Si pides el traslado de una nave, verás a qué hora llega (hora de
-tu ordenador) y cuánto falta.
+tu ordenador) y cuánto falta. Arriba, el valor total de la flota.
 
-Todo se queda en tu ordenador (no hace falta compartir nada).
+- Buscar: escribe parte del modelo, el nombre, el rol, el sistema o
+  la estación («python», «minería»). Al lado eliges un rol, las que
+  aún no tienen rol o las que tienen delitos. Escape borra el texto.
+- Ordenar: pulsa una columna (carga, salto, distancia…). Si la pulsas
+  otra vez, al revés. Lo que no se sabe queda al final.
+- «¿Qué nave uso?»: las 3 alertas de CDSN más urgentes y, para cada
+  una, tu nave adecuada más cercana a ese sistema. Para guerras, una
+  de combate; para lo demás (elecciones, ventaja baja, bajadas…), una
+  de carga, multiusos o minería, que sirven para misiones y comercio.
+  Pulsa la nave propuesta y se marca en la lista. Solo cuenta las
+  naves cuyo rol ya se conoce.
+- ⚠ en rojo: nave con delitos pendientes. De las guardadas lo dice el
+  juego al abrir el astillero, así que vuelve a abrirlo para ponerlo
+  al día. En la que llevas se marca al cometer un delito con
+  recompensa y se quita al pagarlas todas.
+
+Todo se queda en tu ordenador (no hace falta compartir nada). Los
+delitos no se envían ni aunque compartas la flota.
 La lista se completa al atracar y al abrir el astillero; el rol de
 cada nave, al usarla una vez con el plugin puesto. Si una nave está
 en un sistema cuyas coordenadas no se conocen, se piden a EDSM

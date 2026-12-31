@@ -36,14 +36,14 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # para importar cdsn_logica.py de esta misma carpeta
 import cdsn_logica as L
 
-VERSION = "0.3.5"
+VERSION = "0.3.6"
 NOMBRE = "CDSN"
 plugin_name = __name__.split(".")[0] if "." in __name__ else "CDSN"
 logger = logging.getLogger(f"{appname}.{plugin_name}")
 
 COLORES = {"ok": "#5adc78", "bad": "#ff5a46", "am": "#ffd228", "mu": "#9a8a6a"}
 # Tk en Windows no siempre dibuja los emojis de fuera del plano básico: se cambian por símbolos seguros
-SIMB = {"🛰": "✦", "📦": "▣", "🔴": "●", "🟠": "●", "🟢": "●", "🔥": "✹", "📡": "↺", "🛡": "◈", "⭐": "★", "📰": "", "🔝": "▲", "🚀": "➤", "🔭": "◎", "🧳": "▤", "🔧": "✚"}
+SIMB = {"🛰": "✦", "📦": "▣", "🔴": "●", "🟠": "●", "🟢": "●", "🔥": "✹", "📡": "↺", "🛡": "◈", "⭐": "★", "📰": "", "🔝": "▲", "🚀": "➤", "🔭": "◎", "🧳": "▤", "🔧": "✚", "🤝": ""}
 
 
 def seguro(t):
@@ -437,6 +437,8 @@ def flota_loadout(entry):
     n.update(tipo=NAVES.get(str(entry.get("Ship") or "").lower(), entry.get("Ship") or "?"),
              nombre=entry.get("ShipName") or n.get("nombre") or "", sistema=E.get("sys") or n.get("sistema") or "",
              estacion=E.get("station") or "", actual=True)
+    if "Hot" in entry:      # v0.3.6: solo para «Mis naves»; no se envía
+        n["hot"] = bool(entry["Hot"])
     n.pop("llega", None)
     for x in FLOTA["naves"].values():
         if x is not n:
@@ -472,12 +474,12 @@ def flota_stored(entry):
         sid = str(x.get("ShipID"))
         N[sid] = {"id": sid, "tipo": NAVES.get(str(x.get("ShipType") or "").lower(), x.get("ShipType") or "?"),
                   "nombre": x.get("Name") or "", "sistema": entry.get("StarSystem") or "", "estacion": entry.get("StationName") or "",
-                  "valor": int(x.get("Value") or 0)}
+                  "valor": int(x.get("Value") or 0), "hot": bool(x.get("Hot"))}
     for x in entry.get("ShipsRemote") or []:
         sid = str(x.get("ShipID"))
         N[sid] = {"id": sid, "tipo": NAVES.get(str(x.get("ShipType") or "").lower(), x.get("ShipType") or "?"),
                   "nombre": x.get("Name") or "", "sistema": x.get("StarSystem") or ("en tránsito" if x.get("InTransit") else ""),
-                  "estacion": "", "valor": int(x.get("Value") or 0)}
+                  "estacion": "", "valor": int(x.get("Value") or 0), "hot": bool(x.get("Hot"))}
         if x.get("InTransit"):
             sigue_en_camino(N[sid])
     FLOTA["naves"], FLOTA["fuente"] = N, "astillero"
@@ -498,7 +500,8 @@ def cmdr_data(data, is_beta):
             N[sid] = {"id": sid, "tipo": NAVES.get(str(x.get("name") or "").lower(), x.get("name") or "?"),
                       "nombre": x.get("shipName") or (FLOTA["naves"].get(sid) or {}).get("nombre", ""), "sistema": (x.get("starsystem") or {}).get("name") or "",
                       "estacion": (x.get("station") or {}).get("name") or "",
-                      "valor": int(((x.get("value") or {}).get("total")) or 0), "actual": sid == cur}
+                      "valor": int(((x.get("value") or {}).get("total")) or 0), "actual": sid == cur,
+                      "hot": bool((FLOTA["naves"].get(sid) or {}).get("hot"))}
             if sid != cur:
                 sigue_en_camino(N[sid])
         if N:
@@ -643,6 +646,20 @@ def flota_cambio(ev, e):
     flota_pide()
 
 
+def hot_evento(ev, e, state):
+    """v0.3.6: delitos de la nave que llevas. De las guardadas lo dice el astillero (StoredShips)."""
+    if ev == "CommitCrime" and e.get("Bounty") and not (state or {}).get("OnFoot"):
+        n, v = next((x for x in FLOTA["naves"].values() if x.get("actual")), None), True
+    elif ev == "PayBounties" and e.get("AllFines"):
+        n, v = FLOTA["naves"].get(str(e.get("ShipID"))), False
+    else:
+        return
+    if n and bool(n.get("hot")) != v:
+        n["hot"] = v
+        naves_guarda()
+        avisa()
+
+
 def dist(sistema):
     a, b = E.get("pos"), pos_de(sistema)
     if not a or not b:
@@ -654,6 +671,36 @@ def llegada(n):
     """(«llega 18:42», «en 35 min»), en la hora del ordenador."""
     m = max(1, math.ceil((n["llega"] - time.time()) / 60))
     return f"llega {time.strftime('%H:%M', time.localtime(n['llega']))}", f"en {m // 60} h {m % 60} min" if m >= 60 else f"en {m} min"
+
+
+ORDEN = {"col": "dist", "desc": False}      # v0.3.6: se recuerda mientras EDMC esté abierto
+COLS = (("nave", "Nave", 190, "w"), ("rol", "Rol", 100, "w"), ("carga", "Carga", 70, "e"),
+        ("salto", "Salto", 70, "e"), ("donde", "Dónde", 160, "w"), ("dist", "Distancia", 90, "e"))
+TODOS, SIN_ROL, CON_DEL = "todos los roles", "sin rol aún", "con delitos"
+
+
+def valor_nave(sid, n):
+    """Valor en créditos (0 si no se sabe). El de la nave que llevas, de su último equipamiento."""
+    lo = LO.get(sid) or {}
+    h, m = int(lo.get("HullValue") or 0), int(lo.get("ModulesValue") or 0)
+    if h and m and (n.get("actual") or not n.get("valor")):
+        return h + m
+    return int(n.get("valor") or 0)
+
+
+def sitio_nave(n):
+    """(sistema, estación): la que llevas está donde estés tú."""
+    if n.get("actual") and E.get("sys"):
+        return E["sys"], E.get("station") or ""
+    return n.get("sistema") or "", n.get("estacion") or ""
+
+
+def nombre_nave(n):
+    return (n.get("tipo") or "?") + (f" «{n['nombre']}»" if n.get("nombre") else "")
+
+
+def ly_txt(d):
+    return f"{d:,.1f} ly".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
 def ventana():
@@ -670,69 +717,166 @@ def ventana():
     w = tk.Toplevel(UI["frame"])
     w.title("CDSN · Mis naves")
     w.configure(bg="#0a0a0a")
-    w.geometry("720x300")
+    w.geometry("780x580")
     st = ttk.Style(w)
     st.configure("CDSN.Treeview", background="#0a0a0a", fieldbackground="#0a0a0a", foreground="#ff8c00", rowheight=20)
     st.configure("CDSN.Treeview.Heading", background="#1a1206", foreground="#b06000")
     st.map("CDSN.Treeview", background=[("selected", "#3a2a10")], foreground=[("selected", "#ffd228")])
     VENT["tit"] = tk.Label(w, text="", anchor="w", bg="#0a0a0a", fg="#ff8c00", font=("TkDefaultFont", 9, "bold"))
     VENT["tit"].pack(fill="x", padx=8, pady=(6, 2))
-    cols = ("nave", "rol", "carga", "salto", "donde", "dist")
-    t = ttk.Treeview(w, columns=cols, show="headings", style="CDSN.Treeview")
-    for c, txt, an, al in (("nave", "Nave", 190, "w"), ("rol", "Rol", 100, "w"), ("carga", "Carga", 60, "e"),
-                           ("salto", "Salto", 60, "e"), ("donde", "Dónde", 160, "w"), ("dist", "Distancia", 80, "e")):
-        t.heading(c, text=txt)
+    # v0.3.6: «¿Qué nave uso?»
+    VENT["que"] = tk.Frame(w, bg="#14100a")
+    VENT["que"].pack(fill="x", padx=8, pady=(2, 4))
+    # v0.3.6: buscador y filtro por rol
+    b = tk.Frame(w, bg="#0a0a0a")
+    b.pack(fill="x", padx=8, pady=(0, 4))
+    VENT["busca"], VENT["rol"] = tk.StringVar(w), tk.StringVar(w, value=TODOS)
+    tk.Label(b, text="Buscar:", bg="#0a0a0a", fg="#9a8a6a").pack(side="left")
+    en = tk.Entry(b, textvariable=VENT["busca"], width=24, bg="#1a1206", fg="#ffd228", insertbackground="#ffd228", relief="flat")
+    en.pack(side="left", padx=(4, 10), ipady=2)
+    en.bind("<Escape>", lambda e: VENT["busca"].set(""))
+    om = tk.OptionMenu(b, VENT["rol"], TODOS, *ROL_ICO, SIN_ROL, CON_DEL)
+    om.configure(bg="#1a1206", fg="#ff8c00", activebackground="#3a2a10", activeforeground="#ffd228", relief="flat", highlightthickness=0)
+    om["menu"].configure(bg="#1a1206", fg="#ff8c00", activebackground="#3a2a10", activeforeground="#ffd228")
+    om.pack(side="left")
+    VENT["cuenta"] = tk.Label(b, text="", bg="#0a0a0a", fg="#9a8a6a")
+    VENT["cuenta"].pack(side="left", padx=10)
+    VENT["nota"] = tk.Label(w, text="", anchor="w", justify="left", wraplength=730, bg="#0a0a0a", fg="#9a8a6a")
+    VENT["nota"].pack(side="bottom", fill="x", padx=8, pady=(0, 6))
+    t = ttk.Treeview(w, columns=[c[0] for c in COLS], show="headings", style="CDSN.Treeview", selectmode="browse")
+    for c, txt, an, al in COLS:
+        t.heading(c, text=txt, command=lambda c=c: ordena_por(c))
         t.column(c, width=an, anchor=al, stretch=c in ("nave", "donde"))
     t.tag_configure("aqui", foreground="#5adc78")
     t.tag_configure("sin", foreground="#9a8a6a")
+    t.tag_configure("hot", foreground="#ff5a46")
     t.bind("<Double-1>", lambda e: ficha(t.identify_row(e.y)))   # v0.2.10: ficha con los módulos
     sb = ttk.Scrollbar(w, orient="vertical", command=t.yview)
     t.configure(yscrollcommand=sb.set)
     sb.pack(side="right", fill="y")
     t.pack(fill="both", expand=True, padx=(8, 0), pady=(0, 4))
-    VENT["nota"] = tk.Label(w, text="", anchor="w", justify="left", bg="#0a0a0a", fg="#9a8a6a")
-    VENT["nota"].pack(fill="x", padx=8, pady=(0, 6))
     VENT.update(w=w, t=t)
+    for v in ("busca", "rol"):
+        VENT[v].trace_add("write", lambda *a: ventana_pinta(True))
     w.protocol("WM_DELETE_WINDOW", lambda: (w.destroy(), VENT.clear()))
     ventana_pinta()
 
 
-def ventana_pinta():
+def ordena_por(c):
+    """Pulsar una columna: ordena por ella; pulsarla otra vez, al revés. Carga y salto empiezan por lo más alto."""
+    ORDEN.update(desc=not ORDEN["desc"] if ORDEN["col"] == c else c in ("carga", "salto"), col=c)
+    ventana_pinta(True)
+
+
+def ventana_filas():
+    """Todas las naves, con lo que se enseña y las claves para ordenar."""
+    R, filas = roles(), []
+    for sid, n in list(FLOTA["naves"].items()):
+        r, va = R.get(sid) or {}, en_camino(n)
+        sis, est = sitio_nave(n)
+        d = 0.0 if n.get("actual") else dist(sis)
+        rol, donde = r.get("rol") or "", (sis or "?") + (f" · {est}" if est else "")
+        filas.append({"id": sid, "n": n, "rol": rol, "carga": int(r.get("carga") or 0), "salto": r.get("salto"), "d": d, "va": va,
+                      "donde": donde, "valor": valor_nave(sid, n), "hot": bool(n.get("hot")),
+                      "k": {"nave": L.llano(nombre_nave(n)), "rol": L.llano(rol) or None, "carga": int(r.get("carga") or 0) or None,
+                            "salto": r.get("salto") or None, "donde": L.llano(donde) if sis else None, "dist": d}})
+    return filas
+
+
+def ventana_pinta(arriba=False):
+    """arriba=True: ha cambiado el filtro o el orden, así que se vuelve al principio de la lista."""
     t = VENT.get("t")
     if t is None:
         return
-    R, aqui = roles(), E.get("sys") or "?"
-    filas = []
-    for sid, n in FLOTA["naves"].items():
-        r = R.get(sid) or {}
-        d = 0.0 if n.get("actual") else dist(n.get("sistema"))
-        filas.append((d if d is not None else 1e9, sid, n, r, d))
-    filas.sort(key=lambda x: (x[0], x[2].get("tipo", "")))
+    todas = ventana_filas()
+    busca, frol = VENT["busca"].get(), VENT["rol"].get()
+    filas = [f for f in todas if L.casa(busca, nombre_nave(f["n"]), f["rol"], f["donde"])
+             and (frol == TODOS or (f["hot"] if frol == CON_DEL else not f["rol"] if frol == SIN_ROL else f["rol"] == frol))]
+    filas = L.ordena(filas, ORDEN["col"], ORDEN["desc"])
+    for c, txt, _, _ in COLS:
+        t.heading(c, text=txt + ((" ▼" if ORDEN["desc"] else " ▲") if ORDEN["col"] == c else ""))
+    sel, y = t.selection(), t.yview()[0]
     t.delete(*t.get_children())
-    for _, sid, n, r, d in filas:
-        rol = r.get("rol") or ""
-        donde = n.get("sistema") or "?"
-        if n.get("estacion"):
-            donde += f" · {n['estacion']}"
-        va = en_camino(n)
+    for f in filas:
+        n, d, va, rol, donde = f["n"], f["d"], f["va"], f["rol"], f["donde"]
         if va:
             donde = f"➤ {llegada(n)[0]} · {donde}"
         aqui_ya = n.get("actual") or (d is not None and d < 0.01 and not va)
-        tag = "aqui" if aqui_ya else ("sin" if d is None else "")
-        t.insert("", "end", iid=sid, tags=(tag,), values=(
-            seguro(("★ " if n.get("actual") else "") + (n.get("tipo") or "?") + (f" «{n['nombre']}»" if n.get("nombre") else "")),
-            seguro((ROL_ICO.get(rol, "") + " " + rol).strip() if rol else "sin rol aún"),
-            f"{r['carga']} t" if r.get("carga") else "—",
-            f"{r['salto']:.1f} ly".replace(".", ",") if r.get("salto") else "—",
+        tag = "hot" if f["hot"] else "aqui" if aqui_ya else ("sin" if d is None else "")
+        t.insert("", "end", iid=f["id"], tags=(tag,), values=(
+            seguro(("★ " if n.get("actual") else "") + ("⚠ " if f["hot"] else "") + nombre_nave(n)),
+            seguro((ROL_ICO.get(rol, "") + " " + rol).strip() if rol else SIN_ROL),
+            f"{f['carga']} t" if f["carga"] else "—",
+            f"{f['salto']:.1f} ly".replace(".", ",") if f["salto"] else "—",
             seguro(donde),
-            "aquí" if aqui_ya else llegada(n)[1] if va else (f"{d:,.1f} ly".replace(",", "X").replace(".", ",").replace("X", ".") if d is not None else "—")))
-    VENT["tit"]["text"] = f"Estás en {aqui} · {len(filas)} nave{'s' if len(filas) != 1 else ''}"
-    VENT["nota"]["text"] = ("★ = la nave en la que vas. La lista se completa al atracar y al abrir el astillero; "
-                            "el rol, al usar cada nave con el plugin puesto. Doble clic en una nave: sus módulos." if filas else
+            "aquí" if aqui_ya else llegada(n)[1] if va else (ly_txt(d) if d is not None else "—")))
+    sel = [i for i in sel if t.exists(i)]
+    if sel:
+        t.selection_set(sel)
+    t.yview_moveto(0 if arriba else y)
+    N, total, sin = len(todas), sum(f["valor"] for f in todas), sum(1 for f in todas if not f["valor"])
+    VENT["tit"]["text"] = f"Estás en {E.get('sys') or '?'} · {N} nave{'s' if N != 1 else ''}" + (
+        f" · valor de la flota: {cr(total)}" + (f" (sin contar {sin} de valor desconocido)" if sin else "") if total else "")
+    VENT["cuenta"]["text"] = f"{len(filas)} de {N}" if len(filas) != N else ""
+    VENT["nota"]["text"] = ("★ = la nave en la que vas. ⚠ = con delitos pendientes, según la última vez que abriste el astillero. "
+                            "Pulsa una columna para ordenar. Doble clic en una nave: sus módulos. "
+                            "La lista se completa al atracar y al abrir el astillero; el rol, al usar cada nave con el plugin puesto." if todas else
                             "Aún no hay naves: atraca en una estación (o abre el astillero) con EDMC abierto.")
+    que_pinta(todas)
     if POS_PEND:
         Q.put("coords")
 
+
+def que_lineas(filas):
+    """v0.3.6: «¿Qué nave uso?»: [(texto, tono, id de la nave o None)]."""
+    if not D.get("F") or not D.get("A"):
+        return [("Cargando las alertas de CDSN…", "mu", None)]
+    por = {f["id"]: f for f in filas}
+    A = L.que_nave(D, [{"id": f["id"], "rol": f["rol"], "carga": f["carga"], "valor": f["valor"],
+                        "pos": E.get("pos") if f["n"].get("actual") else pos_de(sitio_nave(f["n"])[0])} for f in filas], E.get("pos"))
+    o = []
+    for a in A:
+        o.append((f"{a['tit']} · {a['sys']}" + ("" if a["ly"] is None else " · estás aquí" if a["ly"] < 0.01 else f" · a {ly_txt(a['ly'])} de ti"),
+                  {"gr": "bad", "fa": "ok"}.get(a["tono"], "am"), None))
+        para = "combate" if a["guerra"] else "misiones y comercio"
+        f = por.get(a["nave"])
+        if not f:
+            o.append((f"    Para {para}: no sé de ninguna nave tuya adecuada" + (
+                " (hay naves sin rol: úsalas una vez con el plugin puesto)" if any(not x["rol"] for x in filas) else ""), "mu", None))
+            continue
+        n = f["n"]
+        o.append((f"    ➜ Para {para}: {nombre_nave(n)} · " + (
+            "ya vas en ella" if n.get("actual") else f"{llegada(n)[0]} a {f['donde']}" if f["va"] else f"está en {f['donde']}")
+            + (" · ya en el sistema" if a["nave_ly"] < 0.05 else f" · a {ly_txt(a['nave_ly'])} de la alerta") + (" · ⚠ con delitos" if f["hot"] else ""), "", f["id"]))
+    return o or [("Ahora no hay alertas de CDSN en las que haga falta una nave.", "mu", None)]
+
+
+def que_pinta(filas):
+    q = VENT["que"]
+    li = que_lineas(filas) if filas else []
+    if li == VENT.get("que_ult"):
+        return
+    VENT["que_ult"] = li
+    for x in q.winfo_children():
+        x.destroy()
+    tk.Label(q, text="¿Qué nave uso?" if li else "", anchor="w", bg="#14100a", fg="#ffd228", font=("TkDefaultFont", 9, "bold")).pack(fill="x", padx=6)
+    for txt, tono, sid in li:
+        lb = tk.Label(q, text="    " * txt.startswith("    ") + seguro(txt), anchor="w", justify="left", wraplength=720,
+                      bg="#14100a", fg=COLORES.get(tono, "#ff8c00"), cursor="hand2" if sid else "")
+        lb.pack(fill="x", padx=6)
+        if sid:
+            lb.bind("<Button-1>", lambda e, sid=sid: que_elige(sid))
+
+
+def que_elige(sid):
+    """Pulsar la nave propuesta: la marca en la lista (quitando el filtro si la tapa)."""
+    t = VENT["t"]
+    if not t.exists(sid):
+        VENT["busca"].set("")
+        VENT["rol"].set(TODOS)
+    if t.exists(sid):
+        t.selection_set(sid)
+        t.see(sid)
 
 
 # ---------- v0.2.9: «estoy instalado» (una vez al arrancar y cada 24 h; solo con clave puesta) ----------
@@ -1189,10 +1333,13 @@ def ficha(sid):
         tx.delete("1.0", "end")
         pon(("★ " if n.get("actual") else "") + (n.get("tipo") or "?") + (f" «{n['nombre']}»" if n.get("nombre") else "") + "\n", "h")
         d = 0.0 if n.get("actual") else dist(n.get("sistema"))
-        donde = (n.get("sistema") or "?") + (f" · {n['estacion']}" if n.get("estacion") else "")
+        sis, est = sitio_nave(n)
+        donde = (sis or "?") + (f" · {est}" if est else "")
         va = en_camino(n)
         pon(f"{(ROL_ICO.get(r.get('rol', ''), '') + ' ' + r['rol']).strip() if r.get('rol') else 'sin rol aún'} · {'camino de' if va else 'en'} {donde} · "
             f"{' '.join(llegada(n)) if va else 'aquí' if d is not None and d < 0.01 else (f'{d:.1f} ly'.replace('.', ',') if d is not None else 'distancia desconocida')}\n", "mu")
+        if n.get("hot"):
+            pon("⚠ Con delitos pendientes: pueden escanearte y multarte o atacarte\n", "bad")
         if not lo:
             pon("\nSin módulos registrados aún: sube a esta nave con EDMC abierto\n(si ya vas en ella, basta con saltar, atracar o tocar el equipamiento).\n", "mu")
         else:
@@ -1361,6 +1508,7 @@ def journal_entry(cmdr, is_beta, system, station, entry, state):
             flota_stored(entry)
         elif ev in ("ShipyardSwap", "ShipyardTransfer", "ShipyardSell", "SellShipOnRebuy", "ShipyardBuy"):
             flota_cambio(ev, entry)
+        hot_evento(ev, entry, state)      # v0.3.6
     except Exception:
         logger.exception("CDSN: error al leer la flota")
     # v0.2: acciones a favor de CDSN (solo si el CMDR comparte)
