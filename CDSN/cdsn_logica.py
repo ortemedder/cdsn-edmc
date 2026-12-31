@@ -6,6 +6,7 @@ según dónde está el CMDR. Este fichero no envía nada a ningún sitio.
 import math
 import re
 import time
+import unicodedata
 
 FAC = "Caballeros de Sion"
 BASE = "https://raw.githubusercontent.com/ortemedder/cdsn-datos/main/"
@@ -304,10 +305,10 @@ def aviso_sistema(D, sys):
     return out[:6]
 
 
-def que_hacer_hoy(D, pos=None, n=3):
+def que_hacer_hoy(D, pos=None, n=3, defensas=False):
     """Los sistemas que más necesitan ayuda hoy: [{sys, tit, txt, tono, parp, ly, niv}].
     Orden (como la web): lo que se puede perder hoy → bastiones nivel 1 → nivel 2 → CMDRs de CDSN → históricos → resto;
-    dentro, de más a menos grave y lo más cerca."""
+    dentro, de más a menos grave y lo más cerca. defensas=True: también las guerras y elecciones en curso que vamos ganando."""
     F, A = D.get("F") or {}, D.get("A") or {}
     niv = niveles(D.get("I"))
     cand = []
@@ -319,6 +320,8 @@ def que_hacer_hoy(D, pos=None, n=3):
             continue
         t = a["tono"]
         sev = 0 if a["critico"] else 1 if t == "gr" else 2 if t in ("di", "pu") else 3 if t == "av" and "EXPANSIÓN" not in a["tit"] else None
+        if sev is None and defensas and t == "fa" and any(k["fase"] in ("defensa", "a_un_dia") for k in conflictos_de(s)):
+            sev = 3
         if sev is None:
             continue
         ly = math.dist(pos, s["pos"]) if pos and s.get("pos") else None
@@ -433,3 +436,56 @@ def aviso_delito(entry):
     if entry.get("Bounty") or "murder" in c:
         return f"Esto nos perjudica: delito contra CDSN{f' ({nom})' if nom else ''}", "gr"
     return f"Multa de CDSN{f' ({nom})' if nom else ''}: {mil(entry.get('Fine') or 0)} cr", "av"
+
+
+# ---------- v0.3.6: «Mis naves»: buscar, ordenar y «¿Qué nave uso?» (todo en el ordenador del CMDR) ----------
+ROLES_GUERRA = ("combate",)
+ROLES_INF = ("carga", "multiusos", "minería")      # misiones, comercio y minería: lo que sube la influencia sin guerra
+
+
+def llano(t):
+    """Minúsculas y sin tildes, para buscar."""
+    return "".join(c for c in unicodedata.normalize("NFD", str(t or "").lower()) if not unicodedata.combining(c))
+
+
+def casa(busca, *textos):
+    """¿Están todas las palabras buscadas en alguno de los textos?"""
+    t = llano(" ".join(str(x or "") for x in textos))
+    return all(p in t for p in llano(busca).split())
+
+
+def ordena(filas, col, desc):
+    """filas: [{"k": {columna: valor o None}}]. Lo que no se sabe va siempre al final; a igualdad, lo más cercano primero."""
+    con = [f for f in filas if f["k"].get(col) is not None]
+    sin = [f for f in filas if f["k"].get(col) is None]
+    cerca = lambda f: (f["k"]["dist"] if f["k"].get("dist") is not None else 1e9, f["k"].get("nave") or "")
+    con.sort(key=cerca)
+    sin.sort(key=cerca)
+    con.sort(key=lambda f: f["k"][col], reverse=desc)
+    return con + sin
+
+
+def alertas_nave(D, pos=None):
+    """Alertas de CDSN en las que una nave ayuda, con los roles que sirven. Mismo orden que «Qué hacer hoy», pero también
+    las guerras que vamos ganando; sin operaciones propias (a veces se baja la influencia a propósito)."""
+    S, out = (D.get("F") or {}).get("sistemas") or {}, []
+    for c in que_hacer_hoy(D, pos, None, defensas=True):
+        if c["tit"].endswith("OPERACIÓN PROPIA") or not S[c["sys"]].get("pos"):
+            continue
+        c["guerra"] = "⚔" in c["tit"]
+        c["roles"] = ROLES_GUERRA if c["guerra"] else ROLES_INF
+        c["pos"] = S[c["sys"]]["pos"]
+        out.append(c)
+    return out
+
+
+def que_nave(D, naves, pos=None, n=3):
+    """Para las n alertas más urgentes, la nave adecuada más cercana al sistema.
+    naves: [{"id", "rol", "carga", "valor", "pos"}]. Añade a cada alerta "nave" (id o None) y "nave_ly".
+    Varias en el mismo sitio: la del rol que mejor encaja y, entre esas, la más valiosa (guerra) o la de más carga (resto)."""
+    out = alertas_nave(D, pos)[:n]
+    for a in out:
+        c = [(round(math.dist(x["pos"], a["pos"]), 1), a["roles"].index(x["rol"]), -(x["valor"] if a["guerra"] else x["carga"]), x["id"])
+             for x in naves if x["rol"] in a["roles"] and x["pos"]]
+        a["nave"], a["nave_ly"] = (min(c)[3], min(c)[0]) if c else (None, None)
+    return out

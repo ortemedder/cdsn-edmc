@@ -12,6 +12,8 @@ Cambia solo según dónde estás:
 
 **Desde la v0.3.5**, solo en tu ordenador: lo que llevas hecho **hoy por CDSN**, tus **recompensas de CDSN sin cobrar** y dónde cobrarlas, y un aviso si algo **nos perjudica** (misión de CDSN fallada o abandonada, delito contra CDSN). En «Mis naves», la hora de llegada de las que están en traslado.
 
+**Desde la v0.3.6**, «Mis naves» tiene buscador, filtro por rol y orden por columnas; «¿Qué nave uso?» propone tu nave adecuada más cercana a cada alerta de CDSN; marca las naves con delitos pendientes y suma el valor de la flota. Nada de esto se envía.
+
 **Avisos dentro del juego (v0.3):** con el plugin [EDMCModernOverlay](https://github.com/SweetJonnySauce/EDMCModernOverlay) (o EDMCOverlay) instalado, salen encima de Elite: el sistema de CDSN al llegar, el marcador de combate (a pie o en nave), qué hacer hoy y «acciones compartidas». Se prueba en Ajustes → CDSN.
 
 El panel solo **lee** los datos públicos de CDSN en GitHub (`ortemedder/cdsn-datos`).
