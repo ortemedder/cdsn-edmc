@@ -3,16 +3,20 @@ CDSN · plugin de EDMC para los comandantes de Caballeros de Sion.
 
 Muestra en la ventana de EDMC el estado de CDSN según dónde estás: el sistema (influencia, alertas, la tarea del
 parte de la IA, hotspots), si la estación es nuestra (vender aquí sube la influencia), dónde llevar lo que compras o
-minas y el titular del último parte. Lee los datos públicos de GitHub (ortemedder/cdsn-datos); NO envía nada.
+minas y el titular del último parte. Lee los datos públicos de GitHub (ortemedder/cdsn-datos). Solo envía algo al
+servidor de CDSN si el CMDR lo activa en Ajustes; el botón «Ver qué se envía» lo enseña.
 """
+import calendar
 import json
 import math
+import random
 import re
 import logging
 import threading
 import time
 import tkinter as tk
 import webbrowser
+from collections import deque
 from queue import Queue, Empty
 
 import myNotebook as nb
@@ -32,7 +36,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # para importar cdsn_logica.py de esta misma carpeta
 import cdsn_logica as L
 
-VERSION = "0.3.4"
+VERSION = "0.3.5"
 NOMBRE = "CDSN"
 plugin_name = __name__.split(".")[0] if "." in __name__ else "CDSN"
 logger = logging.getLogger(f"{appname}.{plugin_name}")
@@ -48,7 +52,7 @@ def seguro(t):
     return "".join(c for c in t if ord(c) < 0x10000).strip()   # v0.2.8: Tk no pinta bien los emoji fuera del plano básico
 CADA = 10 * 60          # descarga de datos cada 10 minutos
 SERVIDOR = "https://cdsn.ortemedder-de7.workers.dev"   # v0.2: servidor de contribuciones (Cloudflare)
-PEND = []               # v0.2: acciones pendientes de enviar
+PEND = []               # v0.2: acciones pendientes de enviar (v0.3.5: también en pendientes.json)
 PL = threading.Lock()
 
 D = {}                  # datos descargados
@@ -117,6 +121,8 @@ def plugin_start3(plugin_dir: str) -> str:
     lo_carga()    # v0.2.10
     ovp_carga()   # v0.3.2
     bon_carga()   # v0.3.4
+    pend_carga()  # v0.3.5
+    ses_carga()   # v0.3.5
     HILO = threading.Thread(target=trabajador, name="CDSN-datos", daemon=True)
     HILO.start()
     threading.Thread(target=ov_hilo, name="CDSN-overlay", daemon=True).start()   # v0.3
@@ -126,7 +132,7 @@ def plugin_start3(plugin_dir: str) -> str:
 
 def plugin_stop() -> None:
     try:
-        enviar(sesion())                    # v0.2: lo pendiente, antes de cerrar
+        enviar(sesion(), 5)                 # v0.2: lo pendiente, antes de cerrar (si falla, queda en pendientes.json)
     except Exception:
         pass
     PARAR.set()
@@ -163,6 +169,10 @@ def trabajador():
         if orden == "coords":
             pos_edsm(s)
             continue
+        if orden is None:
+            naves_llegan()                          # v0.3.5: naves en traslado que ya han llegado
+            if FLOTA["falta"] and not en_espera("flota"):
+                flota_envia(s)
         if orden == "enviar" or (orden is None and PEND):
             enviar(s)
             continue
@@ -204,58 +214,161 @@ def clave():
     return (config.get_str("cdsn_clave", default="") or "").strip() or clave_fichero()
 
 
-def enviar(s):
-    """v0.2: manda las acciones pendientes al servidor de CDSN (solo si el CMDR lo ha activado)."""
-    k = clave()
-    if not compartiendo() or not k:
-        with PL:
-            PEND.clear()
-        return
+# ---------- v0.3.5: reintentos espaciados, para no machacar al servidor cuando falla ----------
+ESPERA = {}             # {"accion" | "flota" | "hola": [fallos seguidos, no reintentar antes de (reloj monotónico)]}
+
+
+def en_espera(que):
+    return time.monotonic() < ESPERA.get(que, (0, 0))[1]
+
+
+def fallo(que):
+    """Apunta un fallo y devuelve los minutos hasta el siguiente intento: 1, 2, 4, 8, 16 y, como mucho, 30."""
+    n = ESPERA.get(que, (0, 0))[0] + 1
+    m = min(30, 2 ** min(n - 1, 5))
+    ESPERA[que] = [n, time.monotonic() + m * 60 * random.uniform(1, 1.2)]   # no todos los CMDR a la vez
+    return m
+
+
+def comprueba(r):
+    """Si el servidor no acepta el envío, lanza un error con el motivo en palabras."""
+    if r.status_code == 401:
+        try:
+            m = r.json().get("error") or "clave incorrecta"
+        except Exception:
+            m = "clave incorrecta"
+        raise RuntimeError(m)
+    if not r.ok:
+        raise RuntimeError(f"el servidor falla ({r.status_code})")
+
+
+def motivo(e):
+    return str(e) if isinstance(e, RuntimeError) else "sin conexión"
+
+
+# ---------- v0.3.5: ficheros propios (pendientes.json y sesion.json, en la carpeta del plugin) ----------
+PEND_FICH = os.path.join(DIR, "pendientes.json")
+PEND_MAX = 2000
+
+
+def guarda_json(ruta, datos):
+    try:
+        tmp = ruta + ".nuevo"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(datos, f, ensure_ascii=False)
+        os.replace(tmp, ruta)
+    except Exception as e:
+        logger.warning(f"CDSN: no se pudo guardar {os.path.basename(ruta)}: {e}")
+
+
+def pend_guarda():
+    """Con PL cogido. Sin nada pendiente, el fichero se borra."""
+    if PEND:
+        guarda_json(PEND_FICH, PEND)
+    else:
+        try:
+            os.remove(PEND_FICH)
+        except OSError:
+            pass
+
+
+def pend_borra():
+    """Compartir apagado: lo que quedara sin enviar se borra."""
     with PL:
-        lote, PEND[:] = PEND[:200], PEND[200:]
-    if not lote:
+        PEND.clear()
+        pend_guarda()
+    for x in list(ULT):
+        if x["est"] == "pend":
+            x["est"] = "no"
+
+
+def pend_carga():
+    if not compartiendo():
+        pend_borra()
         return
     try:
-        r = s.post(SERVIDOR + "/accion", json=lote, headers={"X-CDSN-Clave": k}, timeout=20)
-        if r.status_code == 401:
-            try:
-                motivo = r.json().get("error", "clave incorrecta")
-            except Exception:
-                motivo = "clave incorrecta"
-            logger.warning(f"CDSN: el servidor rechaza el envío: {motivo}")
-            with PL:
-                PEND[:0] = lote[-500:]      # no se pierden: se reenvían cuando la clave esté bien
-            E["envio"] = f"{motivo} ({len(lote)} guardadas)"
-        else:
-            r.raise_for_status()
-            E["envio"] = f"{len(lote)} acciones enviadas {time.strftime('%H:%M')}"
-            ov_compartido(len(lote))        # v0.3
+        with open(PEND_FICH, encoding="utf-8") as f:
+            L0 = json.load(f)
+    except OSError:
+        return
     except Exception as e:
-        logger.warning(f"CDSN: no se pudo enviar: {e}")
+        logger.warning(f"CDSN: pendientes.json no se puede leer: {e}")
+        return
+    viejo = time.time() - 30 * 86400            # el servidor no admite acciones de más de 30 días
+    L0 = [a for a in L0 if isinstance(a, dict) and a.get("huella") and (a.get("t") or 0) > viejo] if isinstance(L0, list) else []
+    with PL:
+        PEND[:0] = L0
+        pend_guarda()
+    ULT.extend({"a": a, "est": "pend"} for a in L0[-ULT.maxlen:])
+
+
+ULT = deque(maxlen=40)                          # v0.3.5: últimas acciones, para «Ver qué se envía» (solo en memoria)
+
+
+def enviar(s, espera=20):
+    """v0.2: manda las acciones pendientes al servidor de CDSN (solo si el CMDR lo ha activado)."""
+    if not compartiendo():
+        pend_borra()
+        return
+    k = clave()
+    if not PEND or en_espera("accion"):
+        return
+    if not k:
+        E["envio"] = f"falta la clave ({len(PEND)} guardadas)"
+        avisa()
+        return
+    with PL:
+        lote = PEND[:200]           # siguen en la lista (y en el fichero) hasta que el servidor diga que las tiene
+    try:
+        r = s.post(SERVIDOR + "/accion", json=lote, headers={"X-CDSN-Clave": k}, timeout=espera)
+        comprueba(r)
+    except Exception as e:
+        m = fallo("accion")
+        logger.warning(f"CDSN: no se pudo enviar ({len(PEND)} acciones guardadas): {e}")
+        E["envio"] = f"{motivo(e)} ({len(PEND)} guardadas), reintento en {m} min"
+    else:
+        ESPERA.pop("accion", None)
+        hechas, hora = {a["huella"] for a in lote}, time.strftime("%H:%M")
         with PL:
-            PEND[:0] = lote[-500:]          # se reintenta más tarde (como mucho 500)
-        E["envio"] = "sin conexión, se reintentará"
+            PEND[:] = [a for a in PEND if a["huella"] not in hechas]
+            pend_guarda()
+        for x in list(ULT):
+            if x["est"] == "pend" and x["a"]["huella"] in hechas:
+                x["est"] = hora
+        E["envio"] = f"{len(lote)} acci{'ón enviada' if len(lote) == 1 else 'ones enviadas'} {hora}"
+        ov_compartido(len(lote))        # v0.3
+        if PEND:
+            Q.put("enviar")
     avisa()
 
 
 SEQ = {"n": 0}
 
 
+def epoca(entry):
+    """Hora (época) de un evento del diario, que viene en UTC."""
+    try:
+        return calendar.timegm(time.strptime((entry or {})["timestamp"], "%Y-%m-%dT%H:%M:%SZ"))
+    except Exception:
+        return int(time.time())
+
+
 def comparte(cmdr, tipo, sistema, estacion, valor=0, inf=0, detalle="", entry=None):
-    if not compartiendo():
-        return
+    ses_suma(cmdr, tipo, valor, inf, entry)      # v0.3.5: «Hoy por CDSN», aunque no se comparta
     SEQ["n"] += 1   # v0.3.4: dos bajas en el mismo segundo y del mismo valor ya no se cuentan como una
-    t = int(time.time())
-    if entry and entry.get("timestamp"):
-        try:
-            t = int(time.mktime(time.strptime(entry["timestamp"], "%Y-%m-%dT%H:%M:%SZ")) - time.timezone)
-        except Exception:
-            pass
+    t = epoca(entry)
+    a = {"cmdr": cmdr, "tipo": tipo, "t": t, "sistema": sistema or "", "estacion": estacion or "",
+         "valor": int(valor or 0), "inf": int(inf or 0), "detalle": detalle[:120],
+         "huella": f"{cmdr}|{tipo}|{(entry or {}).get('timestamp', t)}|{(entry or {}).get('MissionID', '')}|{valor}"
+         + (f"|{int(time.time())}.{SEQ['n']}" if tipo == "zc" else "")}
+    if not compartiendo():
+        ULT.append({"a": a, "est": "no"})        # solo para enseñar en «Ver qué se envía» lo que se mandaría
+        return
+    ULT.append({"a": a, "est": "pend"})
     with PL:
-        PEND.append({"cmdr": cmdr, "tipo": tipo, "t": t, "sistema": sistema or "", "estacion": estacion or "",
-                     "valor": int(valor or 0), "inf": int(inf or 0), "detalle": detalle[:120],
-                     "huella": f"{cmdr}|{tipo}|{(entry or {}).get('timestamp', t)}|{(entry or {}).get('MissionID', '')}|{valor}"
-                     + (f"|{int(time.time())}.{SEQ['n']}" if tipo == "zc" else "")})
+        PEND.append(a)
+        del PEND[:-PEND_MAX]
+        pend_guarda()
     if len(PEND) >= 20:
         Q.put("enviar")
 
@@ -278,7 +391,7 @@ NAVES = {
     "lakonminer": "Type-11 Prospector",
 }
 ROL_ICO = {"carga": "📦", "minería": "⛏", "combate": "⚔", "exploración": "🔭", "pasajeros": "🧳", "multiusos": "🔧"}
-FLOTA = {"naves": {}, "cmdr": "", "huella": "", "enviada": 0, "fuente": ""}
+FLOTA = {"naves": {}, "cmdr": "", "huella": "", "enviada": 0, "fuente": "", "falta": False, "error": "", "ult": None}
 NO_ARMA = ("heatsink", "shieldbooster", "chafflauncher", "plasmapointdefence", "cloudscanner", "crimescanner",
            "cargoscanner", "xenoscanner", "electroniccountermeasure", "mrascanner", "mining", "minelauncher")
 
@@ -324,10 +437,31 @@ def flota_loadout(entry):
     n.update(tipo=NAVES.get(str(entry.get("Ship") or "").lower(), entry.get("Ship") or "?"),
              nombre=entry.get("ShipName") or n.get("nombre") or "", sistema=E.get("sys") or n.get("sistema") or "",
              estacion=E.get("station") or "", actual=True)
+    n.pop("llega", None)
     for x in FLOTA["naves"].values():
         if x is not n:
             x["actual"] = False
     flota_pide()
+
+
+def en_camino(n):
+    """v0.3.5: ¿la nave está en traslado y aún no ha llegado?"""
+    return (n.get("llega") or 0) > time.time()
+
+
+def sigue_en_camino(n):
+    """Una lista nueva de naves no trae la hora de llegada: se conserva la que ya se sabía."""
+    v = FLOTA["naves"].get(n["id"]) or {}
+    if en_camino(v):
+        n.update(sistema=v.get("sistema") or "", estacion=v.get("estacion") or "", llega=v["llega"])
+
+
+def naves_llegan():
+    ya = [n for n in list(FLOTA["naves"].values()) if n.get("llega") and not en_camino(n)]
+    for n in ya:
+        n.pop("llega", None)
+    if ya:
+        flota_pide()
 
 
 def flota_stored(entry):
@@ -344,6 +478,8 @@ def flota_stored(entry):
         N[sid] = {"id": sid, "tipo": NAVES.get(str(x.get("ShipType") or "").lower(), x.get("ShipType") or "?"),
                   "nombre": x.get("Name") or "", "sistema": x.get("StarSystem") or ("en tránsito" if x.get("InTransit") else ""),
                   "estacion": "", "valor": int(x.get("Value") or 0)}
+        if x.get("InTransit"):
+            sigue_en_camino(N[sid])
     FLOTA["naves"], FLOTA["fuente"] = N, "astillero"
     flota_pide()
 
@@ -363,6 +499,8 @@ def cmdr_data(data, is_beta):
                       "nombre": x.get("shipName") or (FLOTA["naves"].get(sid) or {}).get("nombre", ""), "sistema": (x.get("starsystem") or {}).get("name") or "",
                       "estacion": (x.get("station") or {}).get("name") or "",
                       "valor": int(((x.get("value") or {}).get("total")) or 0), "actual": sid == cur}
+            if sid != cur:
+                sigue_en_camino(N[sid])
         if N:
             FLOTA["naves"], FLOTA["fuente"] = N, "frontier"
             FLOTA["cmdr"] = (data.get("commander") or {}).get("name") or FLOTA["cmdr"]
@@ -379,33 +517,51 @@ def flota_pide():
     avisa()
 
 
-def flota_envia(s):
-    if not flota_on() or not FLOTA["naves"] or not FLOTA["cmdr"]:
-        return
+def flota_datos():
+    """La flota tal como se envía."""
     R = roles()
     naves = []
-    for sid, n in sorted(FLOTA["naves"].items()):
-        r = R.get(sid) or {}
-        naves.append({"id": sid, "tipo": n.get("tipo", "?"), "nombre": n.get("nombre", ""), "sistema": n.get("sistema", ""),
-                      "estacion": n.get("estacion", ""), "valor": int(n.get("valor") or 0), "actual": bool(n.get("actual")),
+    for sid, n in sorted(list(FLOTA["naves"].items())):
+        r, va = R.get(sid) or {}, en_camino(n)
+        naves.append({"id": sid, "tipo": n.get("tipo", "?"), "nombre": n.get("nombre", ""),
+                      "sistema": "en tránsito" if va else n.get("sistema", ""),
+                      "estacion": f"camino de {n.get('sistema') or '?'}" if va else n.get("estacion", ""),
+                      "valor": int(n.get("valor") or 0), "actual": bool(n.get("actual")),
                       "rol": r.get("rol", ""), "carga": int(r.get("carga") or 0), "salto": float(r.get("salto") or 0),
-                      "pos": pos_de(n.get("sistema"))})
+                      "pos": None if va else pos_de(n.get("sistema"))})
+    return naves
+
+
+def flota_envia(s):
+    if not flota_on() or not FLOTA["naves"] or not FLOTA["cmdr"]:
+        FLOTA.update(falta=False, error="")
+        return
+    naves = flota_datos()
     h = json.dumps(naves, sort_keys=True)
     if h == FLOTA["huella"] and time.time() - FLOTA["enviada"] < 86400:
+        FLOTA.update(falta=False, error="")
+        return
+    FLOTA["falta"] = True
+    if en_espera("flota"):
         return
     try:
         r = s.post(SERVIDOR + "/flota", json={"cmdr": FLOTA["cmdr"], "naves": naves}, headers={"X-CDSN-Clave": clave()}, timeout=20)
-        r.raise_for_status()
-        FLOTA["huella"], FLOTA["enviada"] = h, time.time()
+        comprueba(r)
+        ESPERA.pop("flota", None)
+        FLOTA.update(huella=h, enviada=time.time(), falta=False, error="", ult=(time.strftime("%H:%M"), naves))
         logger.info(f"CDSN: flota enviada ({len(naves)} naves)")
     except Exception as e:
+        m = fallo("flota")
+        FLOTA["error"] = f"{motivo(e)}, reintento en {m} min"      # v0.3.5: sale en el panel
         logger.warning(f"CDSN: no se pudo enviar la flota: {e}")
+    avisa()
 
 
 
 # ---------- v0.2.8: «Mis naves»: dónde está cada nave y a qué distancia (todo en el ordenador del CMDR) ----------
 POS = {}          # {sistema en minúsculas: [x, y, z]}
 POS_PEND = set()  # sistemas sin coordenadas, para preguntar a EDSM
+POS_NO = {}       # {sistema: cuándo se preguntó a EDSM por última vez}
 VENT = {}
 
 
@@ -440,7 +596,7 @@ def pos_de(sistema):
     for n, x in ((D.get("F") or {}).get("sistemas") or {}).items():   # los sistemas de CDSN traen sus coordenadas
         if n.lower() == sistema.lower() and x.get("pos"):
             return x["pos"]
-    if sistema != "en tránsito":
+    if sistema != "en tránsito" and time.time() - POS_NO.get(sistema, 0) > 3600:
         POS_PEND.add(sistema)
     return None
 
@@ -449,6 +605,7 @@ def pos_edsm(s):
     """Coordenadas que faltan, preguntando a EDSM (de una en una, sin prisa)."""
     for n in list(POS_PEND)[:5]:
         POS_PEND.discard(n)
+        POS_NO[n] = time.time()     # v0.3.5: si EDSM no lo sabe, no se le vuelve a preguntar hasta dentro de una hora
         try:
             r = s.get("https://www.edsm.net/api-v1/system", params={"systemName": n, "showCoordinates": 1}, timeout=15)
             c = (r.json() or {}).get("coords") if r.ok else None
@@ -472,13 +629,15 @@ def flota_cambio(ev, e):
     if ev in ("ShipyardSell", "SellShipOnRebuy"):
         N.pop(str(e.get("SellShipID") or e.get("SellShipId")), None)
     elif ev == "ShipyardTransfer":
-        n = N.get(str(e.get("ShipID")))
-        if n:
-            n.update(sistema=E.get("sys") or n.get("sistema"), estacion=E.get("station") or "")
+        sid = str(e.get("ShipID"))
+        n = N.setdefault(sid, {"id": sid, "tipo": NAVES.get(str(e.get("ShipType") or "").lower(), e.get("ShipType") or "?")})
+        n.update(sistema=E.get("sys") or n.get("sistema"), estacion=E.get("station") or "",
+                 llega=epoca(e) + int(e.get("TransferTime") or 0))      # v0.3.5: hasta esa hora está en camino
     elif ev == "ShipyardSwap":
         v = N.get(str(e.get("StoreShipID")))
         if v:
             v.update(sistema=E.get("sys") or v.get("sistema"), estacion=E.get("station") or "", actual=False)
+            v.pop("llega", None)
     elif ev == "ShipyardBuy" and e.get("SellShipID"):
         N.pop(str(e.get("SellShipID")), None)
     flota_pide()
@@ -489,6 +648,12 @@ def dist(sistema):
     if not a or not b:
         return None
     return math.dist(a, b)
+
+
+def llegada(n):
+    """(«llega 18:42», «en 35 min»), en la hora del ordenador."""
+    m = max(1, math.ceil((n["llega"] - time.time()) / 60))
+    return f"llega {time.strftime('%H:%M', time.localtime(n['llega']))}", f"en {m // 60} h {m % 60} min" if m >= 60 else f"en {m} min"
 
 
 def ventana():
@@ -505,7 +670,7 @@ def ventana():
     w = tk.Toplevel(UI["frame"])
     w.title("CDSN · Mis naves")
     w.configure(bg="#0a0a0a")
-    w.geometry("640x300")
+    w.geometry("720x300")
     st = ttk.Style(w)
     st.configure("CDSN.Treeview", background="#0a0a0a", fieldbackground="#0a0a0a", foreground="#ff8c00", rowheight=20)
     st.configure("CDSN.Treeview.Heading", background="#1a1206", foreground="#b06000")
@@ -549,14 +714,18 @@ def ventana_pinta():
         donde = n.get("sistema") or "?"
         if n.get("estacion"):
             donde += f" · {n['estacion']}"
-        tag = "aqui" if n.get("actual") or (d is not None and d < 0.01) else ("sin" if d is None else "")
+        va = en_camino(n)
+        if va:
+            donde = f"➤ {llegada(n)[0]} · {donde}"
+        aqui_ya = n.get("actual") or (d is not None and d < 0.01 and not va)
+        tag = "aqui" if aqui_ya else ("sin" if d is None else "")
         t.insert("", "end", iid=sid, tags=(tag,), values=(
             seguro(("★ " if n.get("actual") else "") + (n.get("tipo") or "?") + (f" «{n['nombre']}»" if n.get("nombre") else "")),
             seguro((ROL_ICO.get(rol, "") + " " + rol).strip() if rol else "sin rol aún"),
             f"{r['carga']} t" if r.get("carga") else "—",
             f"{r['salto']:.1f} ly".replace(".", ",") if r.get("salto") else "—",
             seguro(donde),
-            "aquí" if n.get("actual") or (d is not None and d < 0.01) else (f"{d:,.1f} ly".replace(",", "X").replace(".", ",").replace("X", ".") if d is not None else "—")))
+            "aquí" if aqui_ya else llegada(n)[1] if va else (f"{d:,.1f} ly".replace(",", "X").replace(".", ",").replace("X", ".") if d is not None else "—")))
     VENT["tit"]["text"] = f"Estás en {aqui} · {len(filas)} nave{'s' if len(filas) != 1 else ''}"
     VENT["nota"]["text"] = ("★ = la nave en la que vas. La lista se completa al atracar y al abrir el astillero; "
                             "el rol, al usar cada nave con el plugin puesto. Doble clic en una nave: sus módulos." if filas else
@@ -571,21 +740,251 @@ HOLA = {"t": 0}
 
 
 def hola_pide():
-    if clave() and FLOTA.get("cmdr") and time.time() - HOLA["t"] > 86400:
+    if clave() and FLOTA.get("cmdr") and time.time() - HOLA["t"] > 86400 and not en_espera("hola"):
         HOLA["t"] = time.time()
         Q.put("hola")
 
 
+def hola_datos():
+    return {"cmdr": FLOTA["cmdr"], "version": VERSION, "compartir": compartiendo(),
+            "flota": bool(config.get_bool("cdsn_flota", default=False))}
+
+
 def hola(s):
     try:
-        r = s.post(SERVIDOR + "/hola", json={"cmdr": FLOTA["cmdr"], "version": VERSION, "compartir": compartiendo(),
-                                             "flota": bool(config.get_bool("cdsn_flota", default=False))},
-                   headers={"X-CDSN-Clave": clave()}, timeout=20)
+        r = s.post(SERVIDOR + "/hola", json=hola_datos(), headers={"X-CDSN-Clave": clave()}, timeout=20)
+        ESPERA.pop("hola", None)
+        HOLA["ult"] = time.strftime("%H:%M") if r.ok else ""
         logger.info(f"CDSN: aviso de instalación ({r.status_code})")
     except Exception as e:
-        HOLA["t"] = 0      # se reintenta en el siguiente evento
+        HOLA["t"] = 0      # se reintenta más tarde
+        fallo("hola")
         logger.debug(f"CDSN: no se pudo avisar de la instalación: {e}")
 
+
+
+# ---------- v0.3.5: «Ver qué se envía»: las últimas acciones y la flota, tal como salen del ordenador ----------
+VENV = {}
+
+
+def envios_texto():
+    """[(texto, estilo)] de la ventana. La clave nunca se enseña."""
+    comp, con_clave = compartiendo(), bool(clave())
+    o = [("LO QUE HACES POR CDSN\n", "h")]
+    if not comp:
+        o.append(("«Compartir» está DESACTIVADO: no se envía nada. Abajo ves lo que se enviaría.\n", "ok"))
+    elif not con_clave:
+        o.append(("Falta la clave de escuadrón: no se envía nada hasta que la pongas en Ajustes → CDSN.\n", "am"))
+    else:
+        o.append((f"«Compartir» está ACTIVADO. Pendientes de enviar: {len(PEND)}.\n", "ok"))
+    if E.get("envio") and comp:
+        o.append((f"Último envío: {E['envio']}\n", "mu"))
+    U = list(ULT)[::-1]
+    if not U:
+        o.append(("\nDesde que abriste EDMC no has hecho nada a favor de CDSN que se pueda enviar.\n", "mu"))
+    for x in U:
+        a = x["a"]
+        est, tono = {"no": ("NO enviada", "mu"), "pend": ("pendiente", "am")}.get(x["est"], (f"enviada {x['est']}", "ok"))
+        o.append((f"\n{time.strftime('%d/%m %H:%M', time.localtime(a.get('t') or 0))} · {L.TIPO_NOM.get(a.get('tipo'), a.get('tipo'))}", ""))
+        o.append((f"  [{est}]\n", tono))
+        o.append((f"  CMDR {a.get('cmdr')} · {' / '.join(z for z in (a.get('sistema'), a.get('estacion')) if z) or 'sin sitio'}"
+                  f" · {L.mil(a.get('valor') or 0)} cr · influencia {a.get('inf') or 0}" + (f" · {a['detalle']}" if a.get("detalle") else "") + "\n", "mu"))
+        o.append((f"  huella (para no contarla dos veces): {a.get('huella')}\n", "mu"))
+    o.append(("\nTU FLOTA\n", "h"))
+    if FLOTA["ult"] and flota_on():
+        hora, naves = FLOTA["ult"]
+        o.append((f"Último envío: {hora} · {len(naves)} naves\n", "ok"))
+    else:
+        naves = flota_datos()
+        if flota_on():
+            o.append(("Aún no se ha enviado desde que abriste EDMC. Esto es lo que se enviará.\n", "am"))
+        elif config.get_bool("cdsn_flota", default=False):
+            o.append(("Falta la clave de escuadrón: no se envía. Esto es lo que se enviaría.\n", "am"))
+        else:
+            o.append(("«Compartir mi flota» está DESACTIVADO: no se envía. Esto es lo que se enviaría.\n", "ok"))
+    if FLOTA["error"] and flota_on():
+        o.append((f"✗ El último intento falló: {FLOTA['error']}\n", "bad"))
+    for n in naves:
+        o.append((f"  {'★ ' if n['actual'] else ''}{n['tipo']}" + (f" «{n['nombre']}»" if n["nombre"] else "")
+                  + f" (n.º {n['id']}) · {' / '.join(z for z in (n['sistema'], n['estacion']) if z) or '?'}"
+                  f" · {n['rol'] or 'sin rol'} · {n['carga']} t · {c_salto(n['salto'])} · {L.mil(n['valor'])} cr"
+                  + (f" · coordenadas {' / '.join(L.c1(c) for c in n['pos'])}" if n["pos"] else "") + "\n", "mu"))
+    o.append(("\nAVISO DIARIO DE INSTALACIÓN\n", "h"))
+    if con_clave:
+        h = hola_datos()
+        o.append((("Enviado a las " + HOLA["ult"] if HOLA.get("ult") else "Se envía una vez al día, por tener la clave puesta")
+                  + f": CMDR {h['cmdr'] or '?'} · versión {h['version']} · compartir {'sí' if h['compartir'] else 'no'}"
+                  f" · flota {'sí' if h['flota'] else 'no'}\n", "mu"))
+    else:
+        o.append(("Sin clave puesta no se envía.\n", "mu"))
+    o.append(("\nADEMÁS\n", "h"))
+    o.append(("Con cada envío va tu clave, para que el servidor lo acepte. A EDSM se le pregunta, solo por el nombre del sistema, "
+              "por las coordenadas que faltan de los sistemas donde tienes naves. De GitHub solo se descargan datos.\n", "mu"))
+    return o
+
+
+def c_salto(x):
+    return f"{L.c1(x)} ly"
+
+
+def envios():
+    """Abre (o trae delante) la ventana «Ver qué se envía»."""
+    w = VENV.get("w")
+    if w is not None:
+        try:
+            w.deiconify()
+            w.lift()
+            envios_pinta()
+            return
+        except Exception:
+            VENV.clear()
+    w = tk.Toplevel(UI["frame"])
+    w.title("CDSN · Qué se envía")
+    w.configure(bg="#0a0a0a")
+    w.geometry("680x480")
+    tx = tk.Text(w, bg="#0a0a0a", fg="#ff8c00", relief="flat", wrap="word", font=("Consolas", 10), padx=10, pady=8, cursor="arrow")
+    sb = ttk.Scrollbar(w, orient="vertical", command=tx.yview)
+    tx.configure(yscrollcommand=sb.set)
+    sb.pack(side="right", fill="y")
+    tx.pack(fill="both", expand=True)
+    tx.tag_configure("h", foreground="#ffd228", font=("Consolas", 12, "bold"))
+    for k, c in COLORES.items():
+        tx.tag_configure(k, foreground=c)
+    VENV.update(w=w, tx=tx)
+    w.protocol("WM_DELETE_WINDOW", lambda: (w.destroy(), VENV.clear()))
+    envios_pinta()
+
+
+def envios_pinta():
+    tx = VENV.get("tx")
+    if tx is None:
+        return
+    o = envios_texto()
+    if o == VENV.get("antes"):       # sin cambios: no se mueve lo que el CMDR está leyendo
+        return
+    VENV["antes"], y = o, tx.yview()[0]
+    tx.configure(state="normal")
+    tx.delete("1.0", "end")
+    for t, tag in o:
+        for a, b in SIMB.items():
+            t = t.replace(a, b)
+        tx.insert("end", "".join(c for c in t if ord(c) < 0x10000), (tag,) if tag else ())
+    tx.configure(state="disabled")
+    tx.yview_moveto(y)
+
+
+
+# ---------- v0.3.5: lo de hoy, recompensas sin cobrar y misiones de CDSN (solo en este ordenador, no se envía) ----------
+# sesion.json: {CMDR: {"dia", "mis", "inf", "cr", "bajas", "rec": {"pie": [n, cr], "nave": [n, cr]}, "misiones": {id: [nombre, t]}}}
+SES_FICH = os.path.join(DIR, "sesion.json")
+SES = {}
+AVISO_DURA = 10 * 60
+
+
+def ses_carga():
+    try:
+        with open(SES_FICH, encoding="utf-8") as f:
+            d = json.load(f)
+        SES.update({k: v for k, v in d.items() if isinstance(v, dict)})
+    except OSError:
+        pass
+    except Exception as e:
+        logger.warning(f"CDSN: sesion.json no se puede leer: {e}")
+
+
+def ses_de(cmdr):
+    return SES.setdefault(cmdr or "?", {})
+
+
+def dia_de(t):
+    return time.strftime("%Y-%m-%d", time.gmtime(t))      # el día del juego (UTC), como la web
+
+
+def ses_suma(cmdr, tipo, valor, inf, entry):
+    y, dia = ses_de(cmdr), dia_de(epoca(entry))
+    if y.get("dia") != dia:
+        y.update(dia=dia, mis=0, inf=0, cr=0, bajas=0)
+    if tipo == "zc":
+        y["bajas"] += 1             # sus créditos se cuentan al cobrar los bonos
+    else:
+        y["cr"] += int(valor or 0)
+        y["inf"] += int(inf or 0)
+        y["mis"] += tipo == "mision"
+    guarda_json(SES_FICH, SES)
+
+
+def rec_total(y):
+    R = y.get("rec") or {}
+    return [sum((R.get(m) or [0, 0])[i] for m in ("pie", "nave")) for i in (0, 1)]
+
+
+def pon_aviso(txt, tono):
+    E["aviso"] = (f"⚠ {txt}", "bad" if tono == "gr" else "am", time.time() + AVISO_DURA)
+    ov_bloque("env", [(f"⚠ {txt}", tono, 1 if tono == "gr" else 0, "normal")], ttl=15)
+
+
+def local_evento(cmdr, entry, state):
+    """Recompensas de CDSN sin cobrar y avisos de «esto nos perjudica». Devuelve True si hay que repintar."""
+    ev, y = entry.get("event"), ses_de(cmdr)
+    if ev == "Bounty":
+        v = L.recompensa_cdsn(entry)
+        if not v:
+            return False
+        b = y.setdefault("rec", {}).setdefault("pie" if (state or {}).get("OnFoot") else "nave", [0, 0])
+        b[0] += 1
+        b[1] += v
+    elif ev == "RedeemVoucher" and str(entry.get("Type") or "").lower() == "bounty":
+        if not y.get("rec") or L.FAC not in [f.get("Faction") for f in entry.get("Factions") or [entry]]:
+            return False
+        y["rec"] = {}               # las de una facción se cobran todas juntas
+    elif ev == "Died" and not (state or {}).get("OnFoot"):
+        if not (y.get("rec") or {}).get("nave"):
+            return False
+        y["rec"].pop("nave")        # como los bonos: con la nave se pierden las ganadas en ella
+    elif ev == "MissionAccepted":
+        if entry.get("Faction") != L.FAC:
+            return False
+        y.setdefault("misiones", {})[str(entry.get("MissionID"))] = [entry.get("LocalisedName") or entry.get("Name") or "", epoca(entry)]
+    elif ev in ("MissionCompleted", "MissionFailed", "MissionAbandoned"):
+        m = (y.get("misiones") or {}).pop(str(entry.get("MissionID")), None)
+        if not m:
+            return False
+        if ev != "MissionCompleted":
+            pon_aviso(f"Esto nos perjudica: misión de CDSN {'fallada' if ev == 'MissionFailed' else 'abandonada'}"
+                      + (f" («{L.corta(m[0], 60)}»)" if m[0] else ""), "gr")
+    elif ev == "Missions":          # al entrar al juego: se olvidan las que ya no están en la lista
+        ids = {str(x.get("MissionID")) for k in ("Active", "Failed", "Complete") for x in entry.get(k) or []}
+        viejas = [i for i in y.get("misiones") or {} if i not in ids]
+        if not viejas:
+            return False
+        for i in viejas:
+            y["misiones"].pop(i)
+    elif ev == "CommitCrime" and entry.get("Faction") == L.FAC:
+        pon_aviso(*L.aviso_delito(entry))
+        return True
+    else:
+        return False
+    guarda_json(SES_FICH, SES)
+    return True
+
+
+def extras():
+    """Líneas del panel que no dependen del sitio: [(texto, color)]."""
+    y, o = SES.get(FLOTA["cmdr"]) or {}, []
+    av = E.get("aviso")
+    if av and time.time() < av[2]:
+        o.append(av[:2])
+    n, cr = rec_total(y)
+    if n:
+        o.append(L.linea_recompensas(D.get("F"), E, n, cr))
+    if y.get("dia") == dia_de(time.time()):
+        o.append((L.linea_hoy(y), "ok"))
+    if config.get_bool("cdsn_flota", default=False):
+        if not clave():
+            o.append(("✗ Flota: falta la clave de escuadrón", "bad"))
+        elif FLOTA["error"]:
+            o.append((f"✗ Flota sin enviar: {FLOTA['error']}", "bad"))
+    return o
 
 
 # ---------- v0.2.10: ficha de cada nave con sus módulos (doble clic en «Mis naves») ----------
@@ -791,8 +1190,9 @@ def ficha(sid):
         pon(("★ " if n.get("actual") else "") + (n.get("tipo") or "?") + (f" «{n['nombre']}»" if n.get("nombre") else "") + "\n", "h")
         d = 0.0 if n.get("actual") else dist(n.get("sistema"))
         donde = (n.get("sistema") or "?") + (f" · {n['estacion']}" if n.get("estacion") else "")
-        pon(f"{(ROL_ICO.get(r.get('rol', ''), '') + ' ' + r['rol']).strip() if r.get('rol') else 'sin rol aún'} · en {donde} · "
-            f"{'aquí' if d is not None and d < 0.01 else (f'{d:.1f} ly'.replace('.', ',') if d is not None else 'distancia desconocida')}\n", "mu")
+        va = en_camino(n)
+        pon(f"{(ROL_ICO.get(r.get('rol', ''), '') + ' ' + r['rol']).strip() if r.get('rol') else 'sin rol aún'} · {'camino de' if va else 'en'} {donde} · "
+            f"{' '.join(llegada(n)) if va else 'aquí' if d is not None and d < 0.01 else (f'{d:.1f} ly'.replace('.', ',') if d is not None else 'distancia desconocida')}\n", "mu")
         if not lo:
             pon("\nSin módulos registrados aún: sube a esta nave con EDMC abierto\n(si ya vas en ella, basta con saltar, atracar o tocar el equipamiento).\n", "mu")
         else:
@@ -849,6 +1249,9 @@ def avisa():
             pass
 
 
+FILAS = 13             # v0.3.5: 6 del sitio, salto, aviso, recompensas, hoy, flota, compartir y versión nueva
+
+
 def plugin_app(parent: tk.Frame):
     f = tk.Frame(parent)
     f.columnconfigure(0, weight=1)
@@ -856,14 +1259,16 @@ def plugin_app(parent: tk.Frame):
     UI["tit"] = tk.Label(f, text="CDSN · cargando datos…", anchor="w", font=("TkDefaultFont", 9, "bold"), foreground="#66cbff")
     UI["tit"].grid(row=0, column=0, sticky="we")
     UI["lin"] = []
-    for i in range(6):
+    for i in range(FILAS):
         lb = tk.Label(f, text="", anchor="w", justify="left", wraplength=260)
         lb.grid(row=i + 1, column=0, sticky="we")
         UI["lin"].append(lb)
     UI["btn"] = tk.Button(f, text="La Crónica de Sion ↗", command=lambda: webbrowser.open(L.WEB), cursor="hand2")
-    UI["btn"].grid(row=7, column=0, sticky="w", pady=(2, 0))
+    UI["btn"].grid(row=FILAS + 1, column=0, sticky="w", pady=(2, 0))
     UI["btnN"] = tk.Button(f, text=seguro("🚀 Mis naves"), command=ventana, cursor="hand2")   # v0.2.8
-    UI["btnN"].grid(row=7, column=0, sticky="e", pady=(2, 0))
+    UI["btnN"].grid(row=FILAS + 1, column=0, sticky="e", pady=(2, 0))
+    UI["btnV"] = tk.Button(f, text="Ver qué se envía", command=envios, cursor="hand2")   # v0.3.5
+    UI["btnV"].grid(row=FILAS + 2, column=0, sticky="w", pady=(2, 0))
     f.bind_all("<<CDSNPinta>>", lambda e: pinta())
     theme.update(f)
     return f
@@ -881,6 +1286,10 @@ def pinta():
             ventana_pinta()
         except Exception:
             logger.exception("CDSN: error al pintar «Mis naves»")
+    try:
+        envios_pinta()
+    except Exception:
+        logger.exception("CDSN: error al pintar «Ver qué se envía»")
     if not D.get("F"):
         return
     try:
@@ -888,12 +1297,17 @@ def pinta():
     except Exception as e:
         logger.exception("CDSN: error al preparar el panel")
         tit, lineas = "CDSN", [(f"Error: {e}", "bad")]
-    if compartiendo() and E.get("envio"):
-        lineas = list(lineas)[:5] + [(f"↑ Compartir: {E['envio']}", "mu")]   # v0.2
+    lineas = list(lineas)[:6]
     if E.get("salto"):                                                         # v0.3.3: siguiente salto
-        lineas = [E["salto"]] + list(lineas)[:5]
+        lineas = [E["salto"]] + lineas
+    try:
+        lineas += extras()                                                     # v0.3.5
+    except Exception:
+        logger.exception("CDSN: error al preparar las líneas de hoy")
+    if compartiendo() and E.get("envio"):
+        lineas.append((f"↑ Compartir: {E['envio']}", "mu"))                    # v0.2
     if E.get("act_lista"):
-        lineas = list(lineas)[:5] + [(f"⟳ CDSN v{E['act_lista']} lista: reinicia EDMC para usarla", "am")]   # v0.2.5
+        lineas.append((f"⟳ CDSN v{E['act_lista']} lista: reinicia EDMC para usarla", "am"))   # v0.2.5
     UI["tit"]["text"] = seguro(tit)
     for i, lb in enumerate(UI["lin"]):
         if i < len(lineas):
@@ -951,9 +1365,15 @@ def journal_entry(cmdr, is_beta, system, station, entry, state):
         logger.exception("CDSN: error al leer la flota")
     # v0.2: acciones a favor de CDSN (solo si el CMDR comparte)
     try:
+        antes = SEQ["n"]
         registra(cmdr, system, station, entry)
+        cambia = cambia or SEQ["n"] != antes      # v0.3.5: sube el contador de hoy
     except Exception:
         logger.exception("CDSN: error al registrar una acción")
+    try:   # v0.3.5: lo de hoy, recompensas sin cobrar y «esto nos perjudica»
+        cambia = local_evento(cmdr, entry, state) or cambia
+    except Exception:
+        logger.exception("CDSN: error al apuntar lo de hoy")
     if state and state.get("Credits") is not None:   # v0.2.10: para comparar con el seguro
         E["creditos"] = state.get("Credits")
     if state and state.get("Cargo") is not None:
@@ -1378,8 +1798,9 @@ def _prefs(parent):
                              variable=VAR["comp"]),
               nb.Label(f, text="Clave de escuadrón (te la da el almirante):"),
               _Entrada(f, textvariable=VAR["clave"], width=32),
-              nb.Label(f, text="Solo se envía lo que haces A FAVOR DE CDSN y tu nombre de CMDR; nunca dónde estás ni nada más."),
-              nb.Checkbutton(f, text="Compartir mi flota con el Almirantazgo (naves, rol, capacidad y dónde está cada una, también la que llevas)",
+              nb.Label(f, text="Solo se envía lo que haces A FAVOR DE CDSN y tu nombre de CMDR; nunca dónde estás ni nada más.\n"
+                               "Para verlo tal cual: botón «Ver qué se envía» del panel."),
+              nb.Checkbutton(f, text="Compartir mi flota con el Almirantazgo (naves, valor, rol, capacidad y dónde está cada una, también la que llevas)",
                              variable=VAR["flota"]),
               nb.Label(f, text="Sirve para planificar operaciones. Solo la ven el almirante y el estado mayor, no la web pública.\n"
                                "Usa la misma clave. Se actualiza al atracar, al abrir el astillero y al cambiar de nave."),
@@ -1416,6 +1837,10 @@ def prefs_changed(cmdr, is_beta):
         AUTO["on"] = bool(VAR["auto"].get())
         config.set("cdsn_auto", AUTO["on"])
     HOLA["t"] = 0   # v0.2.9: al cambiar ajustes, se vuelve a avisar
+    if "comp" in VAR:       # lo primero: la flota y el envío ya usan la clave nueva
+        config.set("cdsn_compartir", bool(VAR["comp"].get()))
+        config.set("cdsn_clave", VAR["clave"].get().strip())
+    ESPERA.clear()          # v0.3.5: con la clave cambiada se prueba ya
     if "ov" in VAR:
         config.set("cdsn_overlay", bool(VAR["ov"].get()))   # v0.3
     if "esq" in VAR:                                        # v0.3.2
@@ -1425,9 +1850,12 @@ def prefs_changed(cmdr, is_beta):
         ovp_carga()
     if "flota" in VAR:
         config.set("cdsn_flota", bool(VAR["flota"].get()))
+        FLOTA.update(falta=False, error="")
         if VAR["flota"].get():
             flota_pide()
-    if "comp" in VAR:
-        config.set("cdsn_compartir", bool(VAR["comp"].get()))
-        config.set("cdsn_clave", VAR["clave"].get().strip())
+    if not compartiendo():
+        pend_borra()        # v0.3.5
+        E.pop("envio", None)
+    elif PEND:
+        Q.put("enviar")
     pinta()

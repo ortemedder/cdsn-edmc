@@ -1,7 +1,7 @@
 """
 Lógica del plugin CDSN para EDMC (sin Tkinter, para poder probarla aparte).
 Lee los datos públicos de Caballeros de Sion en GitHub (repo ortemedder/cdsn-datos) y decide qué enseñar
-según dónde está el CMDR. No envía nada a ningún sitio.
+según dónde está el CMDR. Este fichero no envía nada a ningún sitio.
 """
 import math
 import re
@@ -368,3 +368,68 @@ def aviso_salto(D, destino, clase, fuel=None, fuel_max=None, fuel_salto=None, si
             elif fuel_max and fuel < fuel_max * 0.25:
                 out.append((f"⚠ Estrella no repostable ({clase}) y te queda poco combustible ({c1(fuel)} t)", "gr", 1, "normal"))
     return out
+
+
+# ---------- v0.3.5: lo de hoy, recompensas sin cobrar y «esto nos perjudica» (todo en el ordenador del CMDR) ----------
+TIPO_NOM = {"mision": "Misión", "comercio": "Comercio", "mineria": "Minería", "recompensa": "Recompensas cobradas",
+            "bonos": "Bonos cobrados", "exploracion": "Exploración vendida", "zc": "Baja en zona de conflicto"}
+DELITOS = {"murder": "asesinato", "onfoot_murder": "asesinato", "assault": "agresión", "onfoot_assault": "agresión", "piracy": "piratería",
+           "interdiction": "interdicción ilegal", "theft": "robo", "onfoot_theft": "robo", "trespass": "allanamiento",
+           "onfoot_trespass": "allanamiento"}
+CON_COBRO = ("Coriolis", "Orbis", "Ocellus", "Dodec", "AsteroidBase", "Outpost", "CraterPort", "CraterOutpost", "SurfaceStation")
+
+
+def plural(n, uno, varios):
+    return f"{mil(n)} {uno if n == 1 else varios}"
+
+
+def linea_hoy(y):
+    p = []
+    if y.get("mis"):
+        p.append(plural(y["mis"], "misión", "misiones"))
+    if y.get("inf"):
+        p.append(f"influencia +{y['inf']}")
+    if y.get("cr"):
+        p.append(f"{mil(y['cr'])} cr")
+    if y.get("bajas"):
+        p.append(plural(y["bajas"], "baja", "bajas"))
+    return "Hoy por CDSN: " + (" · ".join(p) or "1 acción")
+
+
+def recompensa_cdsn(entry):
+    """Lo que CDSN paga por un evento Bounty (0 si nada)."""
+    if entry.get("Rewards"):
+        return sum(int(x.get("Reward") or 0) for x in entry["Rewards"] if x.get("Faction") == FAC)
+    return int(entry.get("Reward") or 0) if entry.get("Faction") == FAC else 0
+
+
+def donde_cobrar(F, pos):
+    """La estación de CDSN más cercana (sin asentamientos a pie ni obras): (sistema, estación, ly) o None."""
+    best = None
+    for n, s in ((F or {}).get("sistemas") or {}).items():
+        if s.get("fuera") or not s.get("pos") or not pos:
+            continue
+        for en, e in (s.get("estaciones") or {}).items():
+            if e.get("f") != FAC or e.get("tipo") not in CON_COBRO or e.get("estado") == "Construction":
+                continue
+            k = (math.dist(pos, s["pos"]), e.get("ls") or 0)
+            if not best or k < best[0]:
+                best = (k, n, en)
+    return (best[1], best[2], best[0][0]) if best else None
+
+
+def linea_recompensas(F, E, n, cr):
+    t = f"Recompensas de CDSN sin cobrar: {mil(cr)} cr ({n})"
+    if E.get("station") and E.get("station_fac") == FAC and E.get("station_type") in CON_COBRO:
+        return (t + " · cóbralas aquí", "ok")
+    b = donde_cobrar(F, E.get("pos"))
+    return (t + (f" ➜ {b[1]} ({b[0]}) · {c1(b[2])} ly" if b else ""), "am")
+
+
+def aviso_delito(entry):
+    """Delito contra la ley de CDSN: (texto, tono). Con recompensa por tu cabeza es grave; una multa, no."""
+    c = str(entry.get("CrimeType") or "").lower()
+    nom = DELITOS.get(c)
+    if entry.get("Bounty") or "murder" in c:
+        return f"Esto nos perjudica: delito contra CDSN{f' ({nom})' if nom else ''}", "gr"
+    return f"Multa de CDSN{f' ({nom})' if nom else ''}: {mil(entry.get('Fine') or 0)} cr", "av"

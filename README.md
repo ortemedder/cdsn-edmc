@@ -10,11 +10,13 @@ Cambia solo según dónde estás:
 - **Con minerales en la bodega:** la estación de CDSN que mejor los paga.
 - **En cualquier otro sitio:** el titular del último parte de La Crónica de Sion.
 
+**Desde la v0.3.5**, solo en tu ordenador: lo que llevas hecho **hoy por CDSN**, tus **recompensas de CDSN sin cobrar** y dónde cobrarlas, y un aviso si algo **nos perjudica** (misión de CDSN fallada o abandonada, delito contra CDSN). En «Mis naves», la hora de llegada de las que están en traslado.
+
 **Avisos dentro del juego (v0.3):** con el plugin [EDMCModernOverlay](https://github.com/SweetJonnySauce/EDMCModernOverlay) (o EDMCOverlay) instalado, salen encima de Elite: el sistema de CDSN al llegar, el marcador de combate (a pie o en nave), qué hacer hoy y «acciones compartidas». Se prueba en Ajustes → CDSN.
 
 El panel solo **lee** los datos públicos de CDSN en GitHub (`ortemedder/cdsn-datos`).
 
-**Compartir (opcional, desde la v0.2):** en la pestaña **CDSN** de los ajustes puedes activar «Compartir con CDSN lo que hago por la facción» y poner la **clave de escuadrón** que te da el almirante. Entonces se envía al servidor de CDSN solo lo que haces **a favor de Caballeros de Sion** (misiones con su influencia, ventas con beneficio y minería en sus estaciones, recompensas y bonos de CDSN, exploración vendida en sus estaciones y bajas en zonas de conflicto) con tu nombre de CMDR. Nunca dónde estás ni nada más. Viene **desactivado**.
+**Compartir (opcional, desde la v0.2):** en la pestaña **CDSN** de los ajustes puedes activar «Compartir con CDSN lo que hago por la facción» y poner la **clave de escuadrón** que te da el almirante. Entonces se envía al servidor de CDSN solo lo que haces **a favor de Caballeros de Sion** (misiones con su influencia, ventas con beneficio y minería en sus estaciones, recompensas y bonos de CDSN, exploración vendida en sus estaciones y bajas en zonas de conflicto) con tu nombre de CMDR. Nunca dónde estás ni nada más. Viene **desactivado**. El botón **«Ver qué se envía»** enseña exactamente qué sale de tu ordenador (o qué saldría). Si falla la conexión, lo pendiente se guarda en un fichero y se reintenta.
 
 📘 **Manual completo para los CMDR:** [CDSN/MANUAL.txt](CDSN/MANUAL.txt)
 
